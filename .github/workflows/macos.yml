@@ -16,11 +16,26 @@ jobs:
           architecture: arm64
       - run: python -m pip install -r requirements.txt pyinstaller==6.22.3
       - run: python -m unittest -q
-      - run: python -m PyInstaller --noconfirm windows/JHRBend.spec
-      - name: Vérifier le lancement et les plis
+      - name: Tester la vue 3D depuis les sources
+        timeout-minutes: 2
         run: |
-          codesign --verify --deep --strict "dist/JHR Bend.app"
-          "dist/JHR Bend.app/Contents/MacOS/JHRBend" --self-test
+          python -u -X faulthandler -c 'import faulthandler,runpy; faulthandler.dump_traceback_later(50,exit=True); runpy.run_path("jhr_bend.py",run_name="__main__")' --self-test
+      - run: python -m PyInstaller --noconfirm windows/JHRBend.spec
+      - run: codesign --verify --deep --strict "dist/JHR Bend.app"
+      - name: Vérifier le lancement et les plis
+        timeout-minutes: 2
+        run: |
+          python -u - <<'PY'
+          import subprocess
+          p = subprocess.Popen(["dist/JHR Bend.app/Contents/MacOS/JHRBend", "--self-test"])
+          try:
+              raise SystemExit(p.wait(timeout=55))
+          except subprocess.TimeoutExpired:
+              subprocess.run(["sample", str(p.pid), "1", "-file", "trace.txt"])
+              subprocess.run(["head", "-150", "trace.txt"])
+              p.kill()
+              raise
+          PY
       - run: ditto -c -k --keepParent "dist/JHR Bend.app" JHR-Bend-macOS-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
