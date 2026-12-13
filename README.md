@@ -10,6 +10,16 @@ JHR Bend permet de visualiser comment présenter, tourner et déplacer une tôle
 
 [Voir les cinq plis et les quatre reprises à vitesse double](media/cycle.mp4) · [Voir le retour élastique au ralenti](media/retour.mp4)
 
+## Exemples de plans de pliage A3
+
+| [EX-01 · Bac à quatre plis et quatre perçages (PDF)](media/plan-bac.pdf) | [EX-02 · Profil en Z à deux plis opposés (PDF)](media/plan-profil.pdf) |
+|---|---|
+| [![Plan du bac avec développé, coupes et vue 3D](media/plan-bac.png)](media/plan-bac.pdf) | [![Plan du profil avec pli haut en bleu et pli bas en rouge](media/plan-profil.png)](media/plan-profil.pdf) |
+
+Cliquez sur un plan pour ouvrir le PDF. Sur ces deux pièces fictives, les numéros du développé renvoient au tableau des plis. Les flèches A et B indiquent le sens des coupes cotées.
+
+Dans **Créer tôle → Export → PDF**, réglez les échelles et déplacez les vues et le tableau avant l’export. Un double-clic sur un titre permet de le déplacer indépendamment. Pour un bac STEP compatible, ouvrez **Modifier · Plan PDF** depuis la simulation.
+
 ## Installation Windows x64
 
 Pour la version compilée, lancer [l’installateur Windows x64 de la dernière version](https://github.com/JoLaFripouille/jhr-bend-simulator/releases/latest). Le programme s’installe pour le compte Windows courant. Python est intégré. Les machines et stocks sont conservés dans `%LOCALAPPDATA%\JHR\BendSimulator\atelier.json` et les temps dans les préférences Windows. Les données de la version source restent distinctes.
