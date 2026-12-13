@@ -40,6 +40,30 @@ Utiliser **Importer STEP** ou déposer un fichier sur le lanceur. Exporter une p
 | Autre solide STEP ou STP valide | Consultation 3D si le maillage est possible |
 | SAT, fichiers de CAO natifs | Conversion préalable en STEP nécessaire |
 
+## Profils personnalisés
+
+Dans **⚙ Paramètres → Ajouter un outil**, importer une coupe DXF plane XY, sans cotation, ou ouvrir l’exemple multi-V fictif. La première sélection place la cible, la seconde indique le côté d’arrivée du couteau. Les accrochages visent les sommets, les milieux, les centres et le contour. Alt permet une saisie libre. La molette zoome et le bouton central déplace la vue. Les coordonnées sont en millimètres. Pour un DXF sans unité, vérifier l’échelle.
+
+Chaque fiche conserve la marque, le type, la longueur, les tracés, les axes et l’axe actif dans `%LOCALAPPDATA%/JHR/BendSimulator/profils.json`. Les fiches sont accessibles dans Paramètres et les références dans Machines et stocks. Les axes personnalisés restent dans l’éditeur 2D et ne pilotent pas la simulation 3D.
+
+## U ouverts
+
+Le calcul propose un poste commun aux deux plis, sans obstacle aux bouts, pour la vue U en V12. Il minimise le nombre de segments puis le dépassement dans la longueur de la presse. Les zones A et B de la vue représentent deux parties réglables du même poste. La forme de l’outil reste générique.
+
+## Montage automatique des bacs compatibles
+
+À l’import, le calcul cherche deux postes fixes avec les mêmes longueurs de segments en haut et en bas. **Montage auto** relance le calcul. Survoler le résumé sous ce bouton pour voir les segments. Les intervalles orange correspondent aux manipulations, les bleus aux cycles de presse.
+
+La recherche compare six ordres, bouts en premier et retour avant son côté porteur. Elle privilégie les séquences avec le moins de rotations. Un passage entre postes ne change aucun outil. Dans **Matière et temps**, les changements supplémentaires se comptent pour la série entière, hors réglage initial et hors temps déjà chronométré.
+
+Avec un stock vide, les longueurs du catalogue servent à proposer un montage théorique. Un stock renseigné limite le calcul aux segments disponibles après réservations. Les hypothèses de cette version incluent une ligne de 3 m au maximum, un intervalle minimal de 100 mm, un écart de longueur de −6 à +1 mm par rapport au pli le plus court du poste et des entraxes de doigts fixes. Vérifier les extrémités de pli. Le contrôle échantillonne les arêtes de la pièce contre les outils à 0°, 30°, 60°, 90° et au surpliage. Il ne valide ni les trajectoires de transfert ni la faisabilité en atelier.
+
+## Rayons et mise à plat
+
+Le STEP d’origine reste intact. Pour les nuances documentées, les rayons en pliage en l’air sont estimés à partir des [coefficients par nuance](https://calcoi.com/en/calculator/press-brake-tonnage-calculator/) avec le rayon du nez comme borne indicative. Le rayon réel dépend du montage. Les cotes extérieures nominales sont conservées.
+
+La table atelier optionnelle `%LOCALAPPDATA%/JHR/BendSimulator/FlattenPlate.json` suit le format [Dev FlattenPlate](https://github.com/JoLaFripouille/Dev_FlattenPlate). À 90°, la déduction par famille, épaisseur et V est prioritaire pour la mise à plat. Le poinçon de référence est affiché pour comparaison. Le facteur K est équivalent pour cette géométrie uniquement. En l’absence de correspondance, contrôler l’hypothèse affichée. Les données atelier ne sont pas incluses dans l’installateur.
+
 ## Interpréter la simulation
 
 Le mouvement est géométrique. Les angles, les trajectoires et les appuis sont idéalisés. Le retour élastique automatique prend la borne haute des estimations à 90°, avec 2° par défaut. Les 6° du 5083 H111 proviennent d’un exemple à 2 mm. Leur emploi à 3 mm illustre le surpliage. Le développé de démonstration utilise un facteur K modifiable. Le compteur de lecture est distinct du temps de production estimé.

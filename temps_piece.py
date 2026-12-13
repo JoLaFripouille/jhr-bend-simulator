@@ -7,7 +7,7 @@ from press_cycle import Cycle
 from atelier import check
 
 MATERIALS={"À renseigner":None,"Autre matière":None,"Acier S235JRG2":1.0,"Acier S355J2G3":1.15,
-           "Inox 304":1.35,"Inox 316":1.35,"Aluminium 5754 H22 (< 4 mm)":.5,
+           "Inox 304":1.35,"Inox 316":1.35,"Aluminium":None,"Aluminium 5754 H22 (< 4 mm)":.5,
            "Aluminium 5083 H111":.6}
 # V, bord mini, charge maxi matrice et efforts de référence pour 2 et 3 mm.
 DIES=[(12,9.5,500,{2:215}),(16,13,700,{2:160,3:360}),
@@ -68,7 +68,7 @@ class PieceTime(QDialog):
         layout.addWidget(QLabel(f"Comparaison indicative {getattr(parent,'punch_ref','D10W R1')} · Pli maxi {length:g} mm · Bord mini {edge:g} mm\n"
                                  "Vérifier le rayon, les longueurs et les collisions. Le montage 3D reste inchangé."))
         if hasattr(parent,"die_ref"):
-            layout.addWidget(QLabel("Montage démo   ·   "+check(atelier,parent.die_ref,parent.punch_ref)))
+            layout.addWidget(QLabel("Montage affiché   ·   "+check(atelier,parent.die_ref,parent.punch_ref,parent.stations)))
         group=QGroupBox("Hypothèses de chiffrage par pièce")
         layout.addWidget(group)
         form=QFormLayout(group)
@@ -78,7 +78,8 @@ class PieceTime(QDialog):
             ("move","Reprise entre deux plis",3.3),
             ("load","Chargement",0),("unload","Déchargement",0),
             ("real","Temps réel complet par pièce, hors réglage",0),
-            ("setup","Réglage unique de la série",0)]:
+            ("setup","Réglage initial de la série",0),
+            ("change","Temps par changement d’outil",0)]:
             control=QDoubleSpinBox()
             control.setRange(.01 if key=="press" else 0,3600)
             control.setSuffix(" s")
@@ -88,6 +89,12 @@ class PieceTime(QDialog):
             control.valueChanged.connect(self.update_values)
             self.spins[key]=control
             form.addRow(title,control)
+        self.changes=QSpinBox()
+        self.changes.setRange(0,1000000)
+        self.changes.setValue(int(self.settings.value(self.prefix+"changes",0)))
+        self.changes.valueChanged.connect(self.update_values)
+        form.addRow("Changements sur la série hors réglage initial",self.changes)
+        self.changes.setToolTip("Montage fixe · 0 changement. Saisir uniquement les changements non inclus dans le chrono.")
         self.qty=QSpinBox()
         self.qty.setRange(1,1000000)
         self.qty.setValue(int(self.settings.value("quantity",1)))
@@ -120,15 +127,17 @@ class PieceTime(QDialog):
         mode="Chrono" if v["real"] else "Estimation"
         if not v["real"] and (not v["load"] or not v["unload"]):
             mode+=" partielle"
-        self.seconds=unit*self.qty.value()+v["setup"]
+        extra=self.changes.value()*v["change"]
+        self.seconds=unit*self.qty.value()+v["setup"]+extra
         hours,rest=divmod(round(self.seconds),3600)
         minutes,seconds=divmod(rest,60)
         duration=f"{hours:d} h {minutes:02} min {seconds:02} s"
         self.summary=f"{self.material.currentText()} · Ép. {self.args[0]:g} mm   ·   {mode} {unit:.2f} s/pièce   ·   {self.qty.value()} pièce(s)   ·   {duration}"
         self.total.setText(f"Presse {press:.2f} s   ·   Reprises {transfers:.2f} s   ·   Estimation {total:.2f} s/pièce\n"
-                           f"{mode} {unit:.2f} s/pièce   ·   Série avec réglage {duration}")
+                           f"Changements d’outil {self.changes.value()} × {v['change']:g} s = {extra:g} s   ·   Série avec réglage {duration}")
 
     def save(self):
+        self.settings.setValue(self.prefix+"changes",self.changes.value())
         self.settings.setValue("quantity",self.qty.value())
         self.settings.setValue("material",self.material.currentText())
         for key,spin in self.spins.items():

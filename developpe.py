@@ -29,6 +29,7 @@ def mm(n):
 
 
 def outside_height(part,index):
+    if hasattr(part,'seq'):return part.design.edges[index[0]][index[1]][0]
     if hasattr(part,"frames"):
         _,j,_,h,_,b=part.frames[index]
         extent=max(h*(part.points[part.groups[index],j]-b))
@@ -39,6 +40,7 @@ def outside_height(part,index):
 
 
 def outside_flat(part,k):
+    if hasattr(part,'seq'):return np.ptp(part.points[:,:2],axis=0),part.design.note
     """Chaînes de cotes extérieures jusqu'aux intersections virtuelles à 90°."""
     def deduction(r,e):
         return 2*(r+e)-np.pi/2*(r+k*e)
@@ -59,6 +61,7 @@ def outside_flat(part,k):
 
 
 def flat_data(part,order,k=.5):
+    if hasattr(part,'seq'):return part.points,part.tri,part.lines
     lines=[]
     if hasattr(part,"frames"):
         pts=part.shape([0]*len(order),flat_k=k)
@@ -145,7 +148,7 @@ class Blank(QWidget):
 
 def table90(thickness,material):
     family=material.split()[0].lower()
-    path=Path(__file__).with_name("FlattenPlate.json")
+    from bend_rule import TABLE as path
     if not path.exists():
         return
     rows=json.loads(path.read_text(encoding="utf-8-sig"))
@@ -189,7 +192,9 @@ class Analysis(QDialog):
                 k=((2*(r+e)-loss)*2/np.pi-r)/e
                 self.rule.addItem(f"FlattenPlate · {family} {e:g} mm · {punch} / {die} · perte {mm(loss)} mm à 90°",(k,die))
             self.rule.setCurrentIndex(1)
-        self.rule.setVisible(m01)
+        self.rule.addItem(getattr(parent,"radius_note","") or "Rayons STEP · K 0,50",(part.flat_k,""))
+        self.rule.setCurrentIndex(self.rule.count()-1)
+        self.rule.setVisible(not hasattr(part,'seq'))
         root.addWidget(self.rule)
         warning=QLabel()
         warning.setStyleSheet("color:#ffcb78")
@@ -227,7 +232,7 @@ class Analysis(QDialog):
             fields=[str(i+1),axis,mm(np.linalg.norm(b-a))+" mm",mm(outside_height(part,order[i]))+" mm"]
             if moves:
                 fields.append(str(stations[i])+" mm")
-                fields.append(f"Rotation {np.degrees(moves[i].angle):+.0f}°" if i<len(moves) else "Fin du cycle")
+                fields.append(f"Rotation {np.degrees(moves[i].angle):+.0f}°" if i<len(moves) and moves[i].angle else ("Translation" if i<len(moves) else "Fin du cycle"))
             for j,text in enumerate(fields):
                 cell=QTableWidgetItem(text)
                 if j==1:
@@ -242,6 +247,6 @@ class Analysis(QDialog):
                     note=QLabel(f"Pli {i+1} · Dépassement à vérifier   {mm(over/2)} mm par extrémité si centré.")
                     note.setStyleSheet("color:#ffcb78")
                     root.addWidget(note)
-            root.addWidget(QLabel(f"{len(order)} plis   ·   {len(moves)} reprises avec rotation, dont {changes} changement de poste   ·   Montage fixe"))
-        root.addWidget(QLabel("Encombrement théorique. Le facteur K de cette estimation ne modifie pas la simulation 3D."))
+            root.addWidget(QLabel(f"{len(order)} plis   ·   {len(moves)} reprises dont {sum(m.angle!=0 for m in moves)} rotations, dont {changes} changement de poste   ·   Montage fixe"))
+        root.addWidget(QLabel("Encombrement théorique. Les comparaisons manuelles de K ne modifient pas la simulation 3D."))
         root.addWidget(QLabel("Reprises entre plis uniquement. Chargement, déchargement et temps opérateur exclus."))

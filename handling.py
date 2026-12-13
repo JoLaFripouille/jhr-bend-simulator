@@ -41,6 +41,11 @@ class Transfer:
             p=tilt(self.start,-np.pi/4*ease((u-.04)/.20))
             p[:,2]+=(self.target[2]-self.origin[2]+18)*ease(u/.12)
             return p
+        if not self.angle:
+            # Deux plis consécutifs de même orientation, sans grand retrait pour pivoter.
+            ref=self.origin+(self.target-self.origin)*ease((u-.24)/.71)
+            ref[2]=self.target[2]+18*(1-ease((u-.95)/.05))
+            return self.local+ref
         turn=ease((u-.39)/.36)
         p=yaw(self.local,self.angle*turn)
         ref=self.origin*(1-turn)+self.target*turn

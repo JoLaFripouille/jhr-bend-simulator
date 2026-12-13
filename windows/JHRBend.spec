@@ -6,7 +6,7 @@ from pathlib import Path
 from PyInstaller.utils.hooks import copy_metadata
 root=Path(SPECPATH).parent
 notices=[(str(Path(sys.base_prefix)/"LICENSE.txt"),"licenses/python")]
-for package in ("vtk","cadquery-ocp-novtk","cadquery-ocp-proxy","PySide6-Essentials","shiboken6"):
+for package in ("vtk","cadquery-ocp-novtk","cadquery-ocp-proxy","PySide6-Essentials","shiboken6","ezdxf","reportlab"):
     notices.extend(copy_metadata(package))
 
 a = Analysis(

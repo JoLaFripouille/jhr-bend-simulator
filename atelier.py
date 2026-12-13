@@ -16,11 +16,6 @@ if getattr(sys,"frozen",False):
 STATIONS=((-1500,(510,510,510,510,510,40)),(1355,(120,25)))
 PUNCH="TP00001"
 DIE="TP00099"
-SIZES=sum((sizes for _,sizes in STATIONS),())
-NEEDS={(kind,ref,n):SIZES.count(n) for kind,ref in (("Poinçon",PUNCH),("Matrice",DIE))
-       for n in sorted(set(SIZES),reverse=True)}
-
-
 def load(path=FILE):
     if path.exists():
         data=json.loads(path.read_text(encoding="utf8"))
@@ -44,20 +39,22 @@ def select_machine(path,previous,index):
     return data
 
 
-def needs_for(die,punch=PUNCH):
-    return {(kind,die if kind=="Matrice" else punch,n):q for (kind,ref,n),q in NEEDS.items()}
+def needs_for(die,punch=PUNCH,stations=STATIONS):
+    from collections import Counter
+    sizes=Counter(n for _,group in stations for n in group)
+    return {(kind,ref,n):q for kind,ref in (("Poinçon",punch),("Matrice",die)) for n,q in sizes.items()}
 
-
-def check(data,die=DIE,punch=PUNCH):
-    needs=needs_for(die,punch)
+def check(data,die=DIE,punch=PUNCH,stations=STATIONS):
+    needs=needs_for(die,punch,stations)
     machine=data['machines'][data['active']]
     rows=data['stocks'][machine['stock']]
     available={(kind,ref,n):q-held for kind,ref,n,q,held in rows}
     missing=sum(max(0,qty-available[key]) for key,qty in needs.items() if key in available)
     unknown=len(needs.keys()-available.keys())
     issues=[]
-    if machine['length']<3000:
-        issues.append("ligne de 3 000 mm trop longue")
+    width=max(x+sum(group) for x,group in stations)-min(x for x,_ in stations)
+    if machine['length']<width:
+        issues.append(f"ligne de {width:g} mm trop longue")
     if missing:
         issues.append(f"{missing} segment(s) manquant(s)")
     if unknown:
@@ -70,7 +67,8 @@ class Workshop(QDialog):
         super().__init__(parent)
         self.die_ref=getattr(parent,"die_ref",DIE)
         self.punch_ref=getattr(parent,"punch_ref",PUNCH)
-        self.needs=needs_for(self.die_ref,self.punch_ref)
+        self.stations=getattr(parent,"stations",STATIONS)
+        self.needs=needs_for(self.die_ref,self.punch_ref,self.stations)
         self.path=path
         self.original=path.read_bytes() if path.exists() else None
         self.data=load(path)
@@ -79,8 +77,14 @@ class Workshop(QDialog):
         self.setStyleSheet("QWidget{background:#142231;color:#eaf1fa;font:10pt 'Segoe UI'} QSpinBox,QComboBox,QLineEdit,QPushButton,QHeaderView::section{background:#30475a;padding:6px} QPushButton:hover{background:#46718b} QTableWidget{gridline-color:#30475a}")
         self.labels={ref:f"{name} R{p['radius']} {p['angle']}°" for p in catalog['profiles']
                      for ref,name in p['refs'].items()}
-        self.dies={"TP00091":"V12 R1,2 78°","TP00099":"V16 R1,6 78°","TP00107":"V20 R2 78°","TP00111":"V24 R2,4 78°"}
+        from tool_angles import die_labels
+        self.dies=die_labels()
         layout=QVBoxLayout(self)
+        from profile_editor import library
+        self.custom=library()
+        for code,item in self.custom.items():
+            labels=self.labels if item["kind"]=="Poinçon" else self.dies
+            labels[code]=f"{item['brand']} · DXF · {item['length']} mm"
         def line(*widgets):
             row=QHBoxLayout()
             for item in widgets:
@@ -112,11 +116,12 @@ class Workshop(QDialog):
         self.size.setRange(1,100000)
         self.size.setValue(510)
         self.size.setSuffix(" mm")
+        self.ref.currentTextChanged.connect(self.custom_size)
         self.kind.currentIndexChanged.connect(self.references)
         self.references()
         line(self.kind,self.ref,self.size,button("+ Segment",self.add_row),button("Retirer la ligne",self.remove_row))
         self.grid=QTableWidget(0,7)
-        self.grid.setHorizontalHeaderLabels(["Type","Référence","Longueur","Stock","Indisponibles","Disponibles","Besoin démo"])
+        self.grid.setHorizontalHeaderLabels(["Type","Référence","Longueur","Stock","Indisponibles","Disponibles","Besoin montage"])
         self.grid.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.grid.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.ResizeToContents)
         self.grid.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -129,6 +134,11 @@ class Workshop(QDialog):
         self.stock.currentTextChanged.connect(self.assign)
         self.length.valueChanged.connect(self.set_length)
         self.choose(self.machine.currentIndex())
+
+    def custom_size(self,text):
+        item=self.custom.get(text.split(" · ")[0])
+        if item and item["kind"]==self.kind.currentText():
+            self.size.setValue(item["length"])
 
     def references(self):
         self.ref.clear()
@@ -193,7 +203,7 @@ class Workshop(QDialog):
 
     def set_length(self,n):
         self.current['length']=n
-        self.result.setText(check(self.data,self.die_ref,self.punch_ref))
+        self.result.setText(check(self.data,self.die_ref,self.punch_ref,self.stations))
 
     def assign(self,name):
         self.current['stock']=name
@@ -244,7 +254,7 @@ class Workshop(QDialog):
                 spin.valueChanged.connect(lambda _,i=i:self.update_row(i))
             self.grid.setRowHeight(i,40)
             self.update_row(i)
-        self.result.setText(check(self.data,self.die_ref,self.punch_ref))
+        self.result.setText(check(self.data,self.die_ref,self.punch_ref,self.stations))
 
     def update_row(self,i):
         key=self.keys[i]
@@ -257,7 +267,7 @@ class Workshop(QDialog):
         if q>=0:
             self.rows.append([*key,q,held.value()])
         self.grid.item(i,5).setText(str(q-held.value()) if q>=0 else "?")
-        self.result.setText(check(self.data,self.die_ref,self.punch_ref))
+        self.result.setText(check(self.data,self.die_ref,self.punch_ref,self.stations))
 
     def save(self):
         if (self.path.read_bytes() if self.path.exists() else None)!=self.original:

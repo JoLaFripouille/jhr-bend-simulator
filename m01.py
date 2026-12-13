@@ -54,6 +54,7 @@ def tray():
 
 
 class M01:
+    flat_k=.5
     def __init__(self):
         self.thickness=3.
         self.inner_radius=4.
@@ -109,7 +110,7 @@ class M01:
         for k,(i,j,s,d,o,b) in enumerate(self.frames):
             u,v = s*(points[:,i]-o),d*(points[:,j]-b)
             mask = u>1e-4
-            seeds = np.flatnonzero(mask & (v<0) & np.isclose(np.hypot(u,v),7))
+            seeds = np.flatnonzero(mask & (v<0) & np.isclose(np.hypot(u,v),self.inner_radius+self.thickness))
             if not seeds.size:
                 raise ValueError("Surface de pli absente")
             seen = set()
@@ -129,7 +130,7 @@ class M01:
         i,j,s,h,o,b=self.frames[k]
         u=s*(self.points[:,i]-o)
         v=h*(self.points[:,j]-b)
-        arc=(u>1e-4)&(v<-1e-4)&np.isclose(np.hypot(u,v),7)
+        arc=(u>1e-4)&(v<-1e-4)&np.isclose(np.hypot(u,v),self.inner_radius+self.thickness)
         return 3-i-j,arc
 
     def bend_length(self,k):
@@ -138,32 +139,38 @@ class M01:
 
     def shape(self, angles, flat_k=.5):
         p = self.points.copy()
+        mid=self.inner_radius+self.thickness/2
+        neutral=self.inner_radius+self.thickness*flat_k
         for ids, (i,j,s,h,o,b), angle in zip(self.groups,self.frames,angles):
             if angle==90:
                 continue
             u,v = s*(p[ids,i]-o), h*(p[ids,j]-b)
             phi = np.where(v<0,np.arctan2(u,-v),pi/2)
             ext = np.maximum(0,v)
-            offset = np.where(v<0,np.hypot(u,v),u)-5.5
+            offset = np.where(v<0,np.hypot(u,v),u)-mid
             a = radians(angle)
             theta = phi*angle/90
-            travel = (4+3*flat_k)*phi*np.sinc(theta/pi)
-            rise = 5.5*phi*theta/2*np.sinc(theta/(2*pi))**2
+            radius=neutral+(mid-neutral)*angle/90
+            travel = radius*phi*np.sinc(theta/pi)
+            rise = radius*phi*theta/2*np.sinc(theta/(2*pi))**2
             p[ids,i] = o+s*(travel+offset*np.sin(theta)+ext*cos(a))
-            p[ids,j] = b+h*(rise-5.5-offset*np.cos(theta)+ext*sin(a))
+            p[ids,j] = b+h*(rise-mid-offset*np.cos(theta)+ext*sin(a))
         return p
 
     def press(self, done, k, angle, opening=16):
         angles = [90 if n in done else 0 for n in range(5)]
         angles[k] = angle
-        p = self.shape(angles)
+        p = self.shape(angles,self.flat_k)
+        mid=self.inner_radius+self.thickness/2
+        neutral=self.inner_radius+self.thickness*self.flat_k
+        arc=neutral*pi/2
         i,j,s,h,o,b = self.frames[k]
         if k==0 and 1 not in done:
-            i,j,s,h,o,b = 1,2,-1,1,self.frames[1][4]-ARC-self.frames[0][4],0
+            i,j,s,h,o,b = 1,2,-1,1,self.frames[1][4]-arc-(self.frames[0][4]-self.frames[1][5]),self.frames[1][5]
         a = radians(angle/2)
-        r = 5.5*90/angle if angle else 0
-        u = s*(p[:,i]-o)-(r*sin(a) if angle else ARC/2)
-        v = h*(p[:,j]-b)+5.5-r*2*sin(a/2)**2
+        r = neutral*(90/angle-1)+mid if angle else 0
+        u = s*(p[:,i]-o)-(r*sin(a) if angle else arc/2)
+        v = h*(p[:,j]-b)+mid-r*2*sin(a/2)**2
         bottom = outer_bend_bottom(r+1.5,a,opening/2)
         along = p[:,3-i-j]*(-1 if k in (0,1,4) else 1)
         return np.column_stack((along,u*cos(a)+v*sin(a),v*cos(a)-u*sin(a)+bottom+1.5)),bottom+3

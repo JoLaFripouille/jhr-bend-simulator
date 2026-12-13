@@ -21,11 +21,16 @@ def arc(a, b, c):
             for t in np.linspace(0, 1, 13)]
 
 
-def horn_mesh(section, span, height, series, left):
-    body = extrusion(((0, y, z) for y, z in section), (75, 0, 0))
+def horn_outline(height, series):
     h = height + (8 if series == "LVD 30" else 4)
     profile = [(-5, 7.113), *arc((25,24.434),(35,30.207),(35,41.75)),
                *arc((35,h-23),(35,h-6.17),(18.47,h-3.257)), (-5,h+0.882)]
+    return profile
+
+
+def horn_mesh(section, span, height, series, left):
+    body = extrusion(((0, y, z) for y, z in section), (75, 0, 0))
+    profile = horn_outline(height, series)
     cutter = extrusion(((x if left else 75-x,-100,z) for x,z in profile), (0,200,0))
     solid = BRepAlgoAPI_Cut(body, cutter).Shape()
     faces = [TopoDS.Face_s(f) for f in subshapes(solid, TopAbs_FACE)]

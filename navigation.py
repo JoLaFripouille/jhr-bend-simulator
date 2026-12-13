@@ -105,7 +105,7 @@ class OrbitCanvas(QVTKRenderWindowInteractor):
         w,h = window.GetSize()
         if min(w,h) <= 0:
             return
-        size = min(142*self.devicePixelRatioF(),w,h)
+        size = min(getattr(self,"cube_size",142)*self.devicePixelRatioF(),w,h)
         self.overlay.SetViewport(1-size/w,1-size/h,1,1)
         main = self.renderer.GetActiveCamera()
         cam = self.overlay.GetActiveCamera()
@@ -145,6 +145,7 @@ class OrbitCanvas(QVTKRenderWindowInteractor):
         self.GetRenderWindow().Render()
 
     def mouseMoveEvent(self, event):
+        if getattr(self,"stretch_tool",None) and self.stretch_tool.move_drag(event):return
         if self.pressed is not None:
             if (event.position()-self.pressed).manhattanLength()>=4 or self.previous!=self.pressed:
                 self.rotate_view(event.position()-self.previous,0.35)
@@ -181,12 +182,14 @@ class OrbitCanvas(QVTKRenderWindowInteractor):
                 self.cube_drag = (event.position(), direction)
                 return
         if event.button() == Qt.MouseButton.LeftButton:
+            if getattr(self,"stretch_tool",None) and not event.modifiers() & Qt.KeyboardModifier.ControlModifier and self.stretch_tool.begin_drag(event):return
             self.pressed = event.position()
             self.previous = self.pressed
             return
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if event.button()==Qt.MouseButton.LeftButton and getattr(self,"stretch_tool",None) and self.stretch_tool.move_drag(event,True):return
         if self.cube_drag is not None and event.button() == Qt.MouseButton.LeftButton:
             _, direction = self.cube_drag
             self.cube_drag = None
@@ -196,7 +199,10 @@ class OrbitCanvas(QVTKRenderWindowInteractor):
         if event.button() == Qt.MouseButton.LeftButton and self.pressed is not None:
             if (event.position() - self.pressed).manhattanLength() < 4:
                 ratio = self.devicePixelRatioF()
-                self.pick(event.position().x()*ratio, (self.height()-event.position().y()-1)*ratio)
+                pos=(event.position().x()*ratio,(self.height()-event.position().y()-1)*ratio)
+                if getattr(self,"stretch_tool",None):
+                    self.stretch_tool.pick(*pos,add=bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier))
+                else:self.pick(*pos)
             self.pressed = None
             return
         super().mouseReleaseEvent(event)

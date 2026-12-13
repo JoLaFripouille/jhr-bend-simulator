@@ -1,0 +1,83 @@
+"""Rayons indicatifs en pliage en l'air et déductions atelier à 90°."""
+import os
+from pathlib import Path
+from copy import copy
+from dataclasses import replace
+import numpy as np
+
+TABLE=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"JHR"/"BendSimulator"/"FlattenPlate.json"
+# https://calcoi.com/en/calculator/press-brake-tonnage-calculator/
+RATIO={"Acier S235JRG2":.16,"Acier S355J2G3":.19,"Inox 304":.21,
+       "Aluminium":.14,"Aluminium 5083 H111":.14,"Aluminium 5754 H111":.13}
+
+
+def reform(points,tri,frames,groups,radii,t,r):
+    result=points.copy()
+    new=[]
+    for (i,j,s,h,o,b),group,old in zip(frames,groups,radii,strict=True):
+        dr=r-old
+        u=s*(points[:,i]-o)
+        v=h*(points[:,j]-b)
+        d=np.hypot(u,v)
+        arc=np.zeros(len(points),bool)
+        arc[group]=True
+        arc &= (v<=1e-5)&(u>1e-5)&(d>=old-1e-5)&(d<=old+t+1e-5)
+        if not arc.any():
+            raise ValueError("Surface cintrée non isolée")
+        # Seuls les points tangents directement reliés au cylindre lui appartiennent.
+        near=tri[arc[tri].any(axis=1)].ravel()
+        tangent=(abs(u[near])<1e-5)&(v[near]<0)&(d[near]>=old-1e-5)&(d[near]<=old+t+1e-5)
+        arc[near[tangent]]=True
+        if not tangent.any():
+            raise ValueError("Tangence non identifiée")
+        result[arc,i]+=s*dr*(u[arc]/d[arc]-1)
+        result[arc,j]+=h*dr*(v[arc]/d[arc]+1)
+        new.append((i,j,s,h,o-s*dr,b+h*dr))
+    if not np.allclose(points.min(0),result.min(0),atol=.001,rtol=0) or not np.allclose(points.max(0),result.max(0),atol=.001,rtol=0):
+        raise ValueError("Encombrement extérieur modifié")
+    return result,new
+
+
+def calibrated(source,material,opening,nose=1):
+    from developpe import table90
+    tray=hasattr(source,"frames")
+    t=source.thickness if tray else source.bends[0].thickness
+    estimated=material in RATIO
+    nominal=source.inner_radius if tray else source.bends[0].inner_radius
+    if not estimated and (material.split()[0].lower() not in ("aluminium","acier","inox") or
+                          (not tray and source.bends[1].inner_radius!=nominal)):
+        return source,"Rayon STEP · nuance sans abaque · K 0,50"
+    r=max(float(nose),round(RATIO[material]*opening,4)) if estimated else nominal
+    k=.44
+    note="K 0,44 estimé"
+    for family,punch,die,loss in table90(t,material):
+        if die.upper().strip()==f"V{opening:g}":
+            k=((2*(r+t)-loss)*2/np.pi-r)/t
+            if 0<=k<=1:
+                note=f"perte {loss:g} mm · FlattenPlate {punch} à confirmer"
+            else:
+                k=.44
+                note="Perte incompatible · K 0,44 estimé"
+            break
+    try:
+        if tray:
+            part=copy(source)
+            part.inner_radius=r
+            part.flat_k=k
+            part.points,part.frames=reform(source.points,source.tri,source.frames,source.groups,
+                                           [source.inner_radius]*5,t,r)
+            flat=part.shape([0]*5,flat_k=k)
+        else:
+            frames=[(1,2,b.side,1,b.y,b.z) for b in source.bends]
+            groups=[np.flatnonzero(b.side*(source.vertices[:,1]-b.y)>1e-5) for b in source.bends]
+            points,new=reform(source.vertices,source.triangles,frames,groups,
+                              [b.inner_radius for b in source.bends],t,r)
+            bends=tuple(replace(b,y=f[4],z=f[5],inner_radius=r) for b,f in zip(source.bends,new))
+            part=replace(source,vertices=points,bends=bends,flat_k=k)
+            flat=part.shape_at([0,0],flat_k=k)
+        if abs(np.ptp(flat[:,2])-t)>.005:
+            raise ValueError("Développé non plan")
+    except ValueError as exc:
+        return source,f"{exc} · rayon STEP conservé · K 0,50"
+    label="Ri estimé" if estimated else "Ri STEP"
+    return part,f"{label} {r:g} mm · Re {r+t:g} mm · {note}".replace(".",",")

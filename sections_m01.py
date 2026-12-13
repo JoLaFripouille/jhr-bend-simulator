@@ -3,7 +3,7 @@ import numpy as np
 from PySide6.QtCore import QTimer, QEvent, Qt, QPointF, QSignalBlocker
 from PySide6.QtGui import QPainter, QPainterPath, QColor, QPen
 from PySide6.QtWidgets import (QBoxLayout,QWidget,QHBoxLayout,QVBoxLayout,QComboBox,QDoubleSpinBox,
-                               QPushButton,QLabel)
+                               QPushButton,QLabel,QCheckBox)
 from vtkmodules.vtkCommonDataModel import vtkPlane
 from vtkmodules.util.numpy_support import vtk_to_numpy
 from vtkmodules.vtkCommonTransforms import vtkTransform
@@ -21,19 +21,43 @@ def reference_axes(inside,opening,thickness):
     return origin,[QPointF(sign*np.cos(a),np.sin(a)) for sign in (-1,1)]
 
 
+def finger_projection(group):
+    """Silhouette YZ locale. Les doigts se déplacent ensuite en translation seule."""
+    outline=QPainterPath()
+    for actor in group:
+        matrix=actor.GetMatrix()
+        _,y,z=actor.GetPosition()
+        mapper=actor.GetMapper()
+        mapper.Update()
+        mesh=mapper.GetInput()
+        for i in range(mesh.GetNumberOfCells()):
+            points=mesh.GetCell(i).GetPoints()
+            face=QPainterPath()
+            for j in range(points.GetNumberOfPoints()):
+                _,u,v,_=matrix.MultiplyPoint((*points.GetPoint(j),1))
+                (face.lineTo if j else face.moveTo)(round(u-y,5),round(v-z,5))
+            face.closeSubpath()
+            box=face.boundingRect()
+            if box.width() and box.height():
+                outline=outline.united(face)
+    return outline.simplified()
+
+
 class Slice(QWidget):
-    def __init__(self,trial):
+    def __init__(self,trial,follow):
         super().__init__()
+        self.trial=trial
+        self.follow=follow
         self.setMinimumHeight(140)
         self.setToolTip("Molette pour zoomer · Glisser pour déplacer · Double clic pour recadrer")
         self.reference=None
         self.alert=None
-        self.previous_view=None
         self.zoom=1.
         self.pan=QPointF()
         self.plane=vtkPlane()
         self.plane.SetNormal(1,0,0)
         self.items=[]
+        self.gauges=[(group[0],finger_projection(group)) for group in trial.fingers]
         for actor in trial.renderer.GetActors():
             if actor.GetTexture():
                 continue
@@ -43,12 +67,17 @@ class Slice(QWidget):
             world.SetTransform(transform)
             world.SetInputConnection(actor.GetMapper().GetInputConnection(0,0))
             cut=vtkCutter()
-            cut.SetInputConnection(world.GetOutputPort())
+            if actor in trial.upper:
+                # Déplacement du coulisseau en Z seulement. Couper en local et
+                # translater le contour 2D évite de recouper les bigornes à chaque image.
+                cut.SetInputConnection(actor.GetMapper().GetInputConnection(0,0))
+            else:
+                cut.SetInputConnection(world.GetOutputPort())
             cut.SetCutFunction(self.plane)
             clean=vtkCleanPolyData()
             clean.SetInputConnection(cut.GetOutputPort())
             clean.ToleranceIsAbsoluteOn()
-            clean.SetAbsoluteTolerance(.00002)
+            clean.SetAbsoluteTolerance(0.)
             strip=vtkStripper()
             if actor is trial.sheet:
                 # Le maillage STEP partage déjà ses sommets et est en coordonnées monde.
@@ -61,10 +90,55 @@ class Slice(QWidget):
             if actor is trial.sheet:
                 self.sheet_cut=strip
             self.items.append((actor,transform,strip,color))
+        self.items.sort(key=lambda item:item[0] is getattr(trial,"contact",None))
         self.x=0
 
+    def nearest_gauge(self):
+        i=min(range(len(self.gauges)),key=lambda n:abs(self.gauges[n][0].GetPosition()[0]-self.x))
+        nose,outline=self.gauges[i]
+        _,y,z=nose.GetPosition()
+        left,right=nose.GetBounds()[:2]
+        return i+1,not left<=self.x<=right,outline.translated(y,z)
+
+    def paint_gauge(self,p):
+        _,projected,path=self.nearest_gauge()
+        if projected:
+            p.save()
+            p.setPen(QPen(QColor("#78ddff"),0,Qt.PenStyle.DashLine))
+            p.fillPath(path,QColor(70,174,208,92))
+            p.drawPath(path)
+            p.restore()
+
+    def auto_frame(self):
+        contact=getattr(self.trial,"contact",None)
+        if contact and contact.GetVisibility():
+            lo,hi,y0,y1,z0,z1=contact.GetBounds()
+            if lo<=self.x<=hi:
+                scale=min(self.width()/max(60,y1-y0+40),self.height()/max(65,z1-z0+30))
+                self.zoom=scale*650/max(1,min(self.height(),self.width()*1.23))
+                self.pan=QPointF(-(y0+y1)*scale/2,(z0+z1)*scale/2)
+                return
+        if self.alert:
+            self.zoom=14.
+            self.pan=QPointF()
+            return
+        trial=self.trial
+        if trial.part is None or not hasattr(trial,"stops"):
+            self.zoom=1.
+            self.pan=QPointF()
+            return
+        # Réserver dès l'approche la place du retrait pour garder une vue stable.
+        left=trial.stops[:,1].min()-65-86
+        right=max(90,trial.opening*3)
+        scale=min(.93*self.width()/(right-left),self.height()/240)
+        self.zoom=scale*650/min(self.height(),self.width()*1.23)
+        self.pan=QPointF(-.5*(left+right)*scale,0)
+
     def wheelEvent(self,event):
-        z=max(.12,min(18,self.zoom*1.2**(event.angleDelta().y()/120)))
+        if not event.angleDelta().y():
+            return
+        self.follow.setChecked(False)
+        z=max(.02,min(45,self.zoom*1.2**(event.angleDelta().y()/120)))
         q=event.position()-QPointF(self.width()/2,self.height()*.59)
         self.pan=q+(self.pan-q)*(z/self.zoom)
         self.zoom=z
@@ -74,39 +148,36 @@ class Slice(QWidget):
         self.last=event.position()
 
     def mouseMoveEvent(self,event):
+        if not event.buttons() or event.position()==self.last:
+            return
+        self.follow.setChecked(False)
         self.pan+=event.position()-self.last
         self.last=event.position()
         self.update()
 
     def mouseDoubleClickEvent(self,event):
-        self.zoom=1.
-        self.pan=QPointF()
+        self.follow.setChecked(True)
         self.update()
 
     def edge_warning(self,trial,output):
         i,t,_=getattr(trial,"phase",(-1,0,0))
         self.reference=None
         if i>=0 and t<=90 and trial.inside_angle<=trial.target_inside+1e-6:
-            lo,hi=Sections.spans[int(i>=2)]
+            lo,hi=trial.sections.spans[int(i>=2)]
             if lo<=self.x<=hi:
                 self.reference=(trial.target_inside,trial.inside_angle,trial.opening,trial.part.thickness)
         warning=None
-        if i in (2,3) and 20<t<=90 and -1500<=self.x<=1090 and output.GetNumberOfPoints():
+        if i>=0 and trial.order[i] in (0,2) and 20<t<=90 and trial.sections.spans[1][0]<=self.x<=trial.sections.spans[1][1] and output.GetNumberOfPoints():
             # Sur les deux retours de M01, le bord libre est côté Y négatif.
             yz=vtk_to_numpy(output.GetPoints().GetData())[:,1:]
             y,z=yz[yz[:,0].argmin()]
             if -trial.opening/2<y<0 and z<-.001:
                 warning=(i+1,y,z)
-        if warning and not self.alert:
-            self.previous_view=(self.zoom,self.pan)
-            self.zoom=14
-            self.pan=QPointF()
-        elif self.alert and not warning:
-            self.zoom,self.pan=self.previous_view
-            self.previous_view=None
         self.alert=warning
 
     def paintEvent(self,event):
+        if self.follow.isChecked():
+            self.auto_frame()
         p=QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(),QColor("#0c1721"))
@@ -116,7 +187,10 @@ class Slice(QWidget):
         p.setPen(QPen(QColor("#5c778a"),0,Qt.PenStyle.DashLine))
         p.drawLine(0,-4000,0,4000)
         p.drawLine(-4000,0,4000,0)
+        if not self.alert:
+            self.paint_gauge(p)
         for actor,tr,strip,color in self.items:
+            if not actor.GetVisibility():continue
             bounds=actor.GetBounds()
             if not bounds[0]<=self.x<=bounds[1]:
                 continue
@@ -130,6 +204,10 @@ class Slice(QWidget):
                 path.moveTo(*pts.GetPoint(0)[1:])
                 for j in range(1,pts.GetNumberOfPoints()):
                     path.lineTo(*pts.GetPoint(j)[1:])
+            if actor in self.trial.upper:
+                path.translate(0,actor.GetPosition()[2])
+            if actor in self.trial.red_tools or actor is self.trial.contact:
+                color=QColor.fromRgbF(*actor.GetProperty().GetColor())
             p.fillPath(path,color)
             p.setPen(QPen(color.lighter(140),0))
             p.drawPath(path)
@@ -208,7 +286,11 @@ class Sections(QWidget):
         row.addWidget(self.title)
         row.addWidget(self.mode,1)
         box.addLayout(row)
-        self.slice=Slice(trial)
+        self.follow=QCheckBox("Suivi 2D")
+        self.follow.setChecked(True)
+        self.follow.setToolTip("Cadrer le pli et la butée · Double clic dans la coupe pour réactiver")
+        self.slice=Slice(trial,self.follow)
+        self.follow.toggled.connect(lambda _: self.slice.update())
         self.panes.addWidget(self.slice,1)
         row=QHBoxLayout()
         self.place=QPushButton("Placer")
@@ -230,6 +312,7 @@ class Sections(QWidget):
         self.remove=QPushButton("Retirer")
         self.remove.clicked.connect(self.remove_cut)
         row.addWidget(self.remove)
+        row.addWidget(self.follow)
         box.addLayout(row)
         self.mode.currentIndexChanged.connect(self.select)
         self.x.valueChanged.connect(self.move_plane)
@@ -291,7 +374,7 @@ class Sections(QWidget):
         self.serial+=1
         self.names.append(name)
         self.markers.append(self.new_marker(name))
-        self.saved.append(self.x.value() if self.saved else (1427.5 if self.trial.index<2 else -205.))
+        self.saved.append(self.x.value() if self.saved else (self.trial.station_center(self.trial.index)))
         self.mode.addItem(name)
         self.mode.setCurrentIndex(len(self.saved))
         self.place.setChecked(True)
@@ -342,6 +425,25 @@ class Sections(QWidget):
         # Les trois groupes restent au-dessus de la coupe, même en mode large.
         needed=sum(self.controls.itemAt(i).minimumSize().width() for i in range(3))
         self.controls.setDirection(direction.LeftToRight if self.width()>=needed+2*self.controls.spacing()+20 else direction.TopToBottom)
+
+    def remount(self):
+        self.spans=[(x,x+sum(group)) for x,group in reversed(self.trial.stations)]
+        if len(self.spans)==1:self.spans*=2
+        for idx,name in enumerate(self.names):
+            if name in ("A","B"):
+                lo,hi=self.spans[int(name=="B")]
+                self.saved[idx]=(lo+hi)/2
+                self.mode.setItemText(idx+1,f"{name}   ·   {hi-lo:g} mm")
+        old=self.slice
+        self.slice=Slice(self.trial,self.follow)
+        self.slice.zoom,self.slice.pan=old.zoom,old.pan
+        self.panes.replaceWidget(old,self.slice)
+        old.hide()
+        old.deleteLater()
+        self.picker.InitializePickList()
+        for actor in self.r.GetActors():
+            if actor.GetPickable():
+                self.picker.AddPickList(actor)
 
     def select(self,*_):
         self.group=self.mode.currentIndex()-1

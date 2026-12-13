@@ -27,6 +27,7 @@ class ImportedSheet:
     vertices: np.ndarray
     triangles: np.ndarray
     bends: tuple[ParallelBend, ParallelBend]
+    flat_k: float=.5
 
     @property
     def width(self):
@@ -53,7 +54,7 @@ class ImportedSheet:
             offset = envelope + (offset - envelope) * (angle / 90)
             a = radians(angle)
             theta = phi * a / (pi / 2)
-            neutral_length = (bend.inner_radius+flat_k*bend.thickness) * phi
+            neutral_length = (bend.inner_radius+(flat_k+(.5-flat_k)*angle/90)*bend.thickness) * phi
             # sinc évite une division par zéro dans l'état développé.
             travel = neutral_length * np.sinc(theta / pi)
             rise = neutral_length * theta / 2 * np.sinc(theta / (2 * pi)) ** 2
@@ -72,10 +73,11 @@ class ImportedSheet:
             angles[finished] = 90
         angles[active] = angle
         bend = self.bends[active]
-        points = self.shape_at(angles)
+        points = self.shape_at(angles,self.flat_k)
         half_angle = radians(angle / 2)
-        radius = bend.mid_radius * (90 / angle) if angle else 0
-        mid_y = radius * sin(half_angle) if angle else bend.mid_radius * pi / 4
+        neutral=bend.inner_radius+self.flat_k*bend.thickness
+        radius = neutral*(90/angle-1)+bend.mid_radius if angle else 0
+        mid_y = radius * sin(half_angle) if angle else neutral * pi / 4
         mid_z = bend.z - bend.mid_radius + radius * 2 * sin(half_angle / 2) ** 2
         u = bend.side * (points[:, 1] - bend.y) - mid_y
         v = points[:, 2] - mid_z

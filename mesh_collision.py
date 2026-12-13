@@ -69,7 +69,7 @@ def inspect_mesh(vertices, triangles, punch_z, tooling, setup):
             if any(penetrates(mesh, span, profile) for profile in profiles[family]):
                 return Finding("collision", f"Interférence tôle–outil avec {label} {suffix.upper()}.",
                                ("sheet", key))
-    if mount:
+    if mount and any(abs(span_gap(a.span,b.span))>1e-6 for a,b in ((setup.punch_a,setup.punch_b),(setup.die_a,setup.die_b))):
         return mount
     if len(active) != 2:
         return Finding("unverified", "Tôle hors de portée d’un type d’outil.")

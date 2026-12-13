@@ -123,6 +123,10 @@ class Simulator(QWidget):
         layout.setSpacing(10)
 
         layout.addWidget(label("Montage", "section"))
+        self.line_info=label("","muted")
+        self.line_info.setWordWrap(True)
+        self.line_info.hide()
+        layout.addWidget(self.line_info)
         layout.addWidget(label("Position du centre sur l’axe X", "muted"))
         form = QFormLayout()
         self.positions = {}
@@ -132,7 +136,7 @@ class Simulator(QWidget):
         ):
             spin = QDoubleSpinBox()
             spin.setRange(-300, 300)
-            spin.setDecimals(1)
+            spin.setDecimals(3)
             spin.setSuffix(" mm")
             spin.setValue(getattr(self.setup, key).center)
             spin.setKeyboardTracking(False)
@@ -253,8 +257,16 @@ class Simulator(QWidget):
         edge=min(z[(part.vertices[:,1]-b.y)*b.side>1e-5].max()-z.min() for b in part.bends)
         dialog=PieceTime(self,self.part_signature,part.bends[0].thickness,part.bends[0].inner_radius,
                          part.width,edge,len(part.bends),self.tooling.opening,load())
-        dialog.exec()
+        if dialog.exec():
+            self.reform_u(dialog.material.currentText())
+            self.refresh()
         dialog.deleteLater()
+
+    def reform_u(self,material):
+        from bend_rule import calibrated
+        self.imported,self.radius_note=calibrated(self.source_u,material,self.tooling.opening,self.tooling.nose_radius)
+        self.part_label.setText(f"{self.imported.name} · {self.imported.bends[0].thickness:g} mm · V12 · {self.radius_note}")
+        self.part_label.setWordWrap(True)
 
     def analysis(self):
         from developpe import Analysis
@@ -277,17 +289,32 @@ class Simulator(QWidget):
         self.part_label.setText(
             f"{imported.name}   ·   {imported.bends[0].thickness:g} mm   ·   V12"
         )
+        from PySide6.QtCore import QSettings
+        self.source_u=imported
+        self.reform_u(QSettings("JHR","PliageDemo").value(self.part_signature+"/material","À renseigner"))
         self.fill_operations()
         self.sequence.show()
-        length = max(1.0, round(imported.width / 2 - 1, 1))
-        center = round((length + 2) / 2, 1)
-        left, right = Segment(-center, length), Segment(center, length)
-        limit = max(300, round(imported.width))
+        from planning import open_line
+        from atelier import load
+        group,description=open_line(imported.width,load())
+        self.line_info.show()
+        if group:
+            parts=" + ".join(map(str,group))
+            self.line_info.setText(f"{description} · {len(group)} segment(s) par ligne\n{parts} · 1 poste, 0 changement")
+        else:
+            self.line_info.setText(description+" · aperçu géométrique seul")
+        # A et B représentent deux zones contiguës du même poste.
+        total=sum(group) if group else max(1.,round(imported.width,1))
+        first=sum(group[:len(group)//2]) if len(group)>1 else total/2
+        second=total-first
+        left,right=Segment(-second/2,first),Segment(first/2,second)
+        limit=max(300,round(total))
         for spin in self.positions.values():
             with QSignalBlocker(spin):
                 spin.setRange(-limit, limit)
         with QSignalBlocker(self.slider):
             self.slider.setValue(0)
+        self.scene.line_segments(group,self.tooling)
         self.apply_setup(Setup(left, right, left, right))
         self.scene.view()
 
@@ -376,6 +403,8 @@ class Simulator(QWidget):
         self.imported = None
         self.setWindowTitle(window_title("Démo à un pli"))
         self.sequence.hide()
+        self.scene.line_segments((),self.tooling)
+        self.line_info.hide()
         self.flat_button.hide()
         self.time_button.hide()
         self.part_label.setText("Tôle 2 mm   ·   Poinçon R1   ·   Matrice V12")
@@ -388,6 +417,8 @@ class Simulator(QWidget):
         self.scene.view()
 
     def move_segment(self, key, center):
+        self.scene.line_segments((),self.tooling)
+        self.line_info.hide()
         old = getattr(self.setup, key)
         self.setup = replace(self.setup, **{key: replace(old, center=center)})
         self.refresh()
@@ -436,6 +467,8 @@ class Simulator(QWidget):
         if filename:
             try:
                 self.apply_setup(Setup.load(Path(filename)))
+                self.scene.line_segments((),self.tooling)
+                self.line_info.hide()
                 self.folder = Path(filename).parent
             except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
                 QMessageBox.warning(self, "Montage illisible", str(error))

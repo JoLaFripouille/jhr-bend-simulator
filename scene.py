@@ -93,6 +93,7 @@ class Scene(QVTKRenderWindowInteractor):
         window.GetInteractor().SetInteractorStyle(vtkInteractorStyleTrackballCamera())
         self.actors = {}
         self.tool_lengths = {}
+        self.joints = []
         self.plate_source = None
         for key in COLORS:
             if key == "sheet":
@@ -108,6 +109,37 @@ class Scene(QVTKRenderWindowInteractor):
             if key == "sheet":
                 self.plate_source = source
 
+    def line_segments(self,group,tooling):
+        """Les zones A et B restent réglables, les joints montrent les segments réels."""
+        for actor,_ in self.joints:
+            self.renderer.RemoveActor(actor)
+        self.joints.clear()
+        if len(group)<2:
+            return
+        x=-sum(group)/2
+        for size in group[:-1]:
+            x+=size
+            for top,outline in ((True,punch_profile(tooling)),(False,die_profile(tooling))):
+                points=vtkPoints()
+                cells=vtkCellArray()
+                cells.InsertNextCell(len(outline)+1)
+                for y,z in outline:
+                    cells.InsertCellPoint(points.InsertNextPoint(x,y,z))
+                cells.InsertCellPoint(0)
+                data=vtkPolyData()
+                data.SetPoints(points)
+                data.SetLines(cells)
+                mapper=vtkPolyDataMapper()
+                mapper.SetInputData(data)
+                mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-1,-1)
+                actor=vtkActor()
+                actor.SetMapper(mapper)
+                actor.GetProperty().SetColor(.13,.21,.25)
+                actor.PickableOff()
+                self.joints.append((actor,top))
+                self.renderer.AddActor(actor)
+
     def plate_mesh(self, frame):
         half = self.sheet.width / 2
         return prism(frame.strips, (*frame.outer, *reversed(frame.inner)), (-half, half))
@@ -118,6 +150,8 @@ class Scene(QVTKRenderWindowInteractor):
         else:
             vertices, triangles = imported
             self.plate_source.SetInputData(triangle_mesh(vertices, triangles))
+        for joint,top in self.joints:
+            joint.SetPosition(0,0,frame.punch_z if top else 0)
         for key, actor in self.actors.items():
             if key != "sheet":
                 segment = getattr(setup, key)
