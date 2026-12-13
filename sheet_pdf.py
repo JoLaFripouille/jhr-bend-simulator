@@ -309,6 +309,7 @@ DOWN=(.79,.075,.09)
 
 
 def corner_dimensions(c,polys,project):
+    protected=[]
     # Measure setbacks from the ends of straight outside edges, ignoring relief arcs.
     poly=max(polys,key=lambda p:abs(np.dot(p[:,0],np.roll(p[:,1],1))-np.dot(p[:,1],np.roll(p[:,0],1))))
     low,high=poly.min(0),poly.max(0)
@@ -338,9 +339,17 @@ def corner_dimensions(c,polys,project):
                 for a,b in ((outer,inner),(inner,outer)):
                     c.line(a,level+side*.6,a,line+side*1.3)
                     for k in (-1,1):c.line(a,line,a+np.sign(b-a)*1.3,line+k*.3)
-                label(c,(outer+inner)/2,line+side*2.6,num(value),2.95)
+                mid=(outer+inner)/2
+                text=num(value)
+                reach=c.stringWidth(text,"Helvetica",2.95)/2+1
+                # Réserver la valeur, la ligne de cote et les pointes des flèches.
+                u0,u1=min(outer,inner,mid-reach)-.6,max(outer,inner,mid+reach)+.6
+                v0,v1=sorted((line-side*.9,line+side*4.6))
+                protected.append((-v1,u0,v1-v0,u1-u0) if axis else (u0,v0,u1-u0,v1-v0))
+                label(c,mid,line+side*2.6,text,2.95)
                 c.restoreState()
     c.restoreState()
+    return protected
 
 
 def section_marks(c,project,polys,sections):
@@ -363,7 +372,7 @@ def section_marks(c,project,polys,sections):
     c.restoreState()
 
 
-def mark_bends(c, d, polys, project, ids):
+def mark_bends(c, d, polys, project, ids, protected=()):
     c.saveState()
     targets = {}
     c.setLineWidth(.21)
@@ -397,8 +406,17 @@ def mark_bends(c, d, polys, project, ids):
         for i,(_,key,p) in enumerate(row):
             location=places[i]+9*i
             q=(np.array([location,outline[:,1].max()+17]) if axis==0
-               else np.array([outline[:,0].min()-15,location]))
+               else np.array([outline[:,0].min()-17,location]))
+            c.saveState()
+            for x,y,w,h in protected:
+                if np.any(np.maximum(p,q)<(x,y)) or np.any(np.minimum(p,q)>(x+w,y+h)):
+                    continue
+                clip=c.beginPath()
+                clip.rect(-420,-297,1260,891)
+                clip.rect(x,y,w,h)
+                c.clipPath(clip,stroke=0,fill=0,fillMode=0)
             c.line(*p,*q)
+            c.restoreState()
             v=(q-p)/max(.01,np.linalg.norm(q-p))
             normal=np.array([-v[1],v[0]])
             for k in (-1,1):c.line(*p,*(p+v*1.9+k*normal*.48))
@@ -471,9 +489,9 @@ def export_pdf(path, d, cuts, corners, rep, sections=(0.,0.), stock=(), *, offse
             captions={}
             begin('flat')
             project,ext = view(c,polys,(135,194),(214,104),"DÉVELOPPÉ",265,manual=scales.get("flat"),heading=heading("flat"))
-            corner_dimensions(c,polys,project)
+            protected=corner_dimensions(c,polys,project)
             section_marks(c,project,polys,sections)
-            mark_bends(c,d,polys,project,ids)
+            mark_bends(c,d,polys,project,ids,protected)
             end()
             for i,section in enumerate(slices):
                 begin('xy'[i])
