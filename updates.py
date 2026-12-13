@@ -97,6 +97,12 @@ class Job(QRunnable):
 class UpdateButton(QPushButton):
     def __init__(self, parent):
         super().__init__("v"+VERSION, parent)
+        if sys.platform == "darwin":
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            self.setToolTip("Voir les versions sur GitHub")
+            self.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"https://github.com/{REPO}/releases")))
+            return
         self.setToolTip("Vérifier les mises à jour")
         self.result = Result()
         self.result.ready.connect(self.finished)

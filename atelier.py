@@ -10,7 +10,7 @@ import sys
 
 FILE=Path(__file__).with_name("atelier.json")
 if getattr(sys,"frozen",False):
-    FILE=Path(os.environ["LOCALAPPDATA"])/"JHR"/"BendSimulator"/"atelier.json"
+    FILE=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"JHR"/"BendSimulator"/"atelier.json"
     FILE.parent.mkdir(parents=True,exist_ok=True)
 # Longueurs montées sur M01, distinctes de l'inventaire physique.
 STATIONS=((-1500,(510,510,510,510,510,40)),(1355,(120,25)))

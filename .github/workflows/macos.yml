@@ -1,0 +1,29 @@
+name: macOS Apple Silicon
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - run: python -m pip install -r requirements.txt pyinstaller==6.22.3
+      - run: python -m unittest -q
+      - run: python -m PyInstaller --noconfirm windows/JHRBend.spec
+      - name: Vérifier le lancement et les plis
+        run: |
+          codesign --verify --deep --strict "dist/JHR Bend.app"
+          "dist/JHR Bend.app/Contents/MacOS/JHRBend" --self-test
+      - run: ditto -c -k --keepParent "dist/JHR Bend.app" JHR-Bend-macOS-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JHR-Bend-macOS-arm64
+          path: JHR-Bend-macOS-arm64.zip
+          retention-days: 7

@@ -5,7 +5,12 @@ import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import copy_metadata
 root=Path(SPECPATH).parent
-notices=[(str(Path(sys.base_prefix)/"LICENSE.txt"),"licenses/python")]
+mac=sys.platform=="darwin"
+license_file=Path(sys.base_prefix)/"LICENSE.txt"
+if mac:
+    import sysconfig
+    license_file=Path(sysconfig.get_path("stdlib"))/"LICENSE.txt"
+notices=[(str(license_file),"licenses/python")] if license_file.exists() else []
 for package in ("vtk","cadquery-ocp-novtk","cadquery-ocp-proxy","PySide6-Essentials","shiboken6","ezdxf","reportlab"):
     notices.extend(copy_metadata(package))
 
@@ -40,7 +45,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=[str(root/'windows/jhr-bend.ico')],
+    icon=None if mac else [str(root/'windows/jhr-bend.ico')],
 )
 coll = COLLECT(
     exe,
@@ -51,3 +56,9 @@ coll = COLLECT(
     upx_exclude=[],
     name='JHRBend',
 )
+
+if mac:
+    app=BUNDLE(coll, name="JHR Bend.app", icon=str(root/"windows/jhr-bend.ico"),
+               bundle_identifier="com.jhr.bendsimulator",
+               version=(root/"VERSION").read_text().strip(),
+               info_plist={"NSHighResolutionCapable":True})
