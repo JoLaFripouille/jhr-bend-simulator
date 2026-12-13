@@ -2,7 +2,7 @@
 
 # JHR Bend Simulator
 
-**Vibe-codé avec Codex** · Windows · Python 3.13 · Qt et VTK
+**Vibe-codé avec Codex** · Windows · Python 3.13 · Qt et VTK · [Version Android et APK](https://github.com/JoLaFripouille/jhr-bend-android)
 
 **Créez une tôle, simulez son pliage et préparez les fichiers pour l’atelier.** Vous pouvez aussi partir d’un fichier STEP.
 
