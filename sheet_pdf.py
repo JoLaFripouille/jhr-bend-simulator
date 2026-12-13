@@ -308,24 +308,47 @@ UP=(.02,.31,.79)
 DOWN=(.79,.075,.09)
 
 
+def _notch_edge(poly, corner, signs, axis):
+    """Prolonger le flanc droit de l'entaille jusqu'au bord avant le congé."""
+    j=1-axis
+    inward=(corner-poly)*signs
+    on_edge=abs(inward[:,j])<1e-5
+    ends=np.flatnonzero(on_edge & (np.roll(on_edge,1)|np.roll(on_edge,-1)))
+    if not len(ends):return None
+    start=ends[np.argmin(inward[ends,axis])]
+    depth=inward[start,axis]
+    step=-1 if on_edge[(start+1)%len(poly)] else 1
+    i=start
+    for count in range(len(poly)):
+        k=(i+step)%len(poly)
+        delta=inward[k]-inward[i]
+        if delta[j]<=1e-6 or delta[axis]>1e-6:break
+        if abs(delta[axis])<1e-6:
+            # Un chanfrein isolé et un décrochement droit gardent leur cote.
+            if count<2:break
+            arc=inward[(start+step*np.arange(count+1))%len(poly)]
+            radius=depth-inward[i,axis]
+            distances=np.hypot(arc[:,axis]-depth,arc[:,j]-radius)
+            if np.allclose(distances,radius,atol=.001,rtol=1e-4):
+                return inward[i,axis]
+            break
+        i=k
+    return depth
+
+
 def corner_dimensions(c,polys,project):
     protected=[]
     # Measure setbacks from the ends of straight outside edges, ignoring relief arcs.
     poly=max(polys,key=lambda p:abs(np.dot(p[:,0],np.roll(p[:,1],1))-np.dot(p[:,1],np.roll(p[:,0],1))))
     low,high=poly.min(0),poly.max(0)
-    nxt=np.roll(poly,-1,axis=0)
     c.saveState()
     c.setLineWidth(.16)
     for sx in (-1,1):
         for sy in (-1,1):
-            corner=np.where(np.array([sx,sy])>0,high,low)
-            offsets=[]
-            for axis,sign in enumerate((sx,sy)):
-                j=1-axis
-                mask=(abs(poly[:,j]-corner[j])<1e-5)&(abs(nxt[:,j]-corner[j])<1e-5)
-                if not mask.any():break
-                offsets.append(np.min(sign*(corner[axis]-np.r_[poly[mask,axis],nxt[mask,axis]])))
-            if len(offsets)!=2 or min(offsets)<.01:continue
+            signs=np.array([sx,sy])
+            corner=np.where(signs>0,high,low)
+            offsets=[_notch_edge(poly,corner,signs,axis) for axis in (0,1)]
+            if None in offsets or min(offsets)<.01:continue
             if any(off>span*.49 for off,span in zip(offsets,high-low)):continue
             x,y=project(corner)
             px,py=project(corner-np.array([sx,sy])*offsets)
