@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>JHR Bend Simulator</title>
+  <rect x="2" y="2" width="124" height="124" rx="27" fill="#122535"/>
+  <path d="M47 19H81V40L64 57 47 40Z" fill="#ffb448"/>
+  <path d="M21 37L58 74Q64 80 70 74L107 37" fill="none" stroke="#edfaff" stroke-width="10" stroke-linecap="round"/>
+  <path d="M23 63L56 96Q64 104 72 96L105 63V100Q105 109 96 109H32Q23 109 23 100Z" fill="#38c9bc"/>
+</svg>
