@@ -377,36 +377,35 @@ def mark_bends(c, d, polys, project, ids):
     c.setDash()
     c.setStrokeGray(0)
     outline = project(np.vstack(polys))
-    occupied = []
-    center=(outline.max(0)+outline.min(0))/2
-    for key in sorted(targets,key=lambda k: (k[0],-k[1])):
-        a,b=targets[key]
-        if key[0]<2:
-            p=a if a[1]>b[1] else b
-            direction=1 if key[0]==0 else -1
-            q=np.array([p[0]+direction*17,outline[:,1].max()+17])
-            while any(np.linalg.norm(q-o)<8 for o in occupied):
-                q[0]+=direction*9
-        else:
-            direction=1 if key[0]==3 else -1
-            start,end=sorted((a[0],b[0]))
-            y=center[1]-direction*2
-            if np.ptp(outline[:,1])<24:
-                y=outline[:,1].max()+12 if direction>0 else outline[:,1].min()-7
-            q=np.array([start+.34*(end-start),y])
-            while any(np.linalg.norm(q-o)<8 for o in occupied):
-                q[0]+=9
-            p=np.array([np.clip(q[0],start,end),a[1]])
-        occupied.append(q)
-        c.line(*p,*q)
-        if key[0]>=2:
+    # Aligner les bulles sur les plis. Seuls les groupes trop serrés
+    # sont écartés, dans leur ordre géométrique, sans changer les numéros.
+    for axis in (0,1):
+        row=[]
+        for key,(a,b) in targets.items():
+            if key[0]//2!=axis:continue
+            p=max((a,b),key=lambda pt:pt[1]) if axis==0 else min((a,b),key=lambda pt:pt[0])
+            row.append((p[axis],key,p))
+        row.sort(key=lambda item:item[0])
+        groups=[]
+        for i,(pos,_,_) in enumerate(row):
+            groups.append((pos-9*i,1))
+            while len(groups)>1 and groups[-2][0]>groups[-1][0]:
+                x,n=groups.pop()
+                y,m=groups.pop()
+                groups.append(((x*n+y*m)/(n+m),n+m))
+        places=[x for x,n in groups for _ in range(n)]
+        for i,(_,key,p) in enumerate(row):
+            location=places[i]+9*i
+            q=(np.array([location,outline[:,1].max()+17]) if axis==0
+               else np.array([outline[:,0].min()-15,location]))
+            c.line(*p,*q)
             v=(q-p)/max(.01,np.linalg.norm(q-p))
             normal=np.array([-v[1],v[0]])
             for k in (-1,1):c.line(*p,*(p+v*1.9+k*normal*.48))
-        c.setFillGray(1)
-        c.circle(*q,3.5,fill=1)
-        c.setFillGray(0)
-        label(c,*q,str(ids[key]),3.3,6,"Helvetica-Bold")
+            c.setFillGray(1)
+            c.circle(*q,3.5,fill=1)
+            c.setFillGray(0)
+            label(c,*q,str(ids[key]),3.3,6,"Helvetica-Bold")
     c.restoreState()
 
 
