@@ -4,19 +4,19 @@
 
 **Vibe-codé avec Codex** · Windows · Python 3.13 · Qt et VTK
 
-JHR Bend permet de visualiser comment présenter, tourner et déplacer une tôle entre deux postes de pliage. La presse démarre vide. Choisissez **Importer STEP** pour charger une pièce. L’application fonctionne sans logiciel de CAO et sans dossier client.
+**Créez une tôle, simulez son pliage et préparez les fichiers pour l’atelier.** Vous pouvez aussi partir d’un fichier STEP.
 
-![Vue 3D et coupe synchronisée](media/atelier.png)
-
-[Voir les cinq plis et les quatre reprises à vitesse double](media/cycle.mp4) · [Voir le retour élastique au ralenti](media/retour.mp4)
+| Modéliser la tôle | Simuler le pliage | Préparer l’atelier |
+|---|---|---|
+| [![Vue de dessus, coupe cotée et aperçu 3D du bac](media/modelisation.png)](media/modelisation.png) | [![Presse en 3D et coupe synchronisée](media/atelier.png)](media/atelier.png) | [![Plan A3 du bac avec développé et tableau des plis](media/plan-bac.png)](media/plan-bac.pdf) |
+| Tracez les plis et placez les perçages en 2D. La pièce se met à jour en 3D. | Suivez les plis sur la presse, les reprises et les collisions détectées. | Générez le plan de pliage en PDF et le développé en DXF. |
+| [Agrandir l’éditeur](media/modelisation.png) | [Voir le cycle de pliage](media/cycle.mp4) | [Plan PDF](media/plan-bac.pdf) · [Développé DXF](media/bac-ex01.dxf) |
 
 ## Exemples de plans de pliage A3
 
-| [EX-01 · Bac à quatre plis et quatre perçages (PDF)](media/plan-bac.pdf) | [EX-02 · Profil en Z à deux plis opposés (PDF)](media/plan-profil.pdf) |
-|---|---|
-| [![Plan du bac avec développé, coupes et vue 3D](media/plan-bac.png)](media/plan-bac.pdf) | [![Plan du profil avec pli haut en bleu et pli bas en rouge](media/plan-profil.png)](media/plan-profil.pdf) |
+Le bac **EX-01** présenté dans l’éditeur comporte quatre plis et quatre perçages. Le [profil en Z EX-02 (PDF)](media/plan-profil.pdf) montre deux plis opposés. Les numéros du développé renvoient au tableau des plis.
 
-Cliquez sur un plan pour ouvrir le PDF. Sur ces deux pièces fictives, les numéros du développé renvoient au tableau des plis. Les flèches A et B indiquent le sens des coupes cotées.
+[Voir le retour élastique au ralenti](media/retour.mp4)
 
 Dans **Créer tôle → Export → PDF**, réglez les échelles et déplacez les vues et le tableau avant l’export. Un double-clic sur un titre permet de le déplacer indépendamment. Pour un bac STEP compatible, ouvrez **Modifier · Plan PDF** depuis la simulation.
 
