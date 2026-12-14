@@ -12,6 +12,7 @@ from reportlab.pdfgen.canvas import Canvas
 
 from sheet_export import _mesh, _bend_lines
 from sheet_iso import iso_png
+from croquage import groups as pass_groups
 
 
 def num(v):
@@ -50,18 +51,20 @@ def cartouche(c, d, rep, ext, page, revision="A"):
     c.restoreState()
 
 
-def dimension(c, x, y, span, value, vertical=False):
+def dimension(c, x, y, span, value, vertical=False, *, above=False):
     c.saveState()
     c.translate(x,y)
     if vertical:
         c.rotate(90)
     c.setLineWidth(.16)
+    if above:c.scale(1,-1)
     c.line(0,-8,span,-8)
     for end, sign in ((0,1),(span,-1)):
         c.line(end,-1,end,-10)
         c.line(end,-8,end+sign*2,-7.55)
         c.line(end,-8,end+sign*2,-8.45)
-    label(c,span/2,-5.7,num(value),3.1)
+    if above:c.scale(1,-1)
+    label(c,span/2,5.7 if above else -5.7,num(value),3.1)
     c.restoreState()
 
 
@@ -127,6 +130,59 @@ def interrupted_break(polys,extent,room,scale,section_info,manual):
     return None,polys
 
 
+def _section_arcs(d,axis):
+    """Prolonger les cotes des deux branches jusqu'à la tangente extérieure."""
+    captions=[]
+    widths=[]
+    reach,skip={},set()
+    for arc in pass_groups(d):
+        if arc.side//2!=axis:continue
+        side=arc.side
+        radius=arc.outer_radius
+        sweep=abs(arc.turn)
+        captions.append(f"{'XY'[axis]}{'-+'[side%2]} · {arc.count} plis · {num(sweep)}°"
+                        f" · Ø ext. {num(2*radius)} · Ø int. {num(2*(radius-d.t))}"
+                        f" · Droits {num(arc.before)} / {num(arc.after)}")
+        skip.update((side,j) for j in range(arc.start,arc.end))
+        span=radius*np.sin(np.radians(min(90,sweep)))
+        for i,j in ((arc.start,1),(arc.end,0)):
+            extra=span-d.profiles[side].bends[i].setback
+            reach.setdefault((side,i-j),[0.,0.])[j]=extra
+        if abs(sweep-180)<1.e-5:
+            branch=d.branch(side)
+            a,b=branch[[33*arc.start,33*arc.end+32]].mean(axis=1)
+            if abs(a[0]-b[0])<.001:
+                sign=1 if side%2 else -1
+                x=sign*(d.half[axis,side%2]+a[0])
+                widths.append((x,*sorted((a[1],b[1])),sign))
+    return captions,widths,reach,skip
+
+
+def _u_widths(c,pts,project,x,low,high,sign,t):
+    """Coter entre les deux faces planes puis jusqu'aux bouts des retours."""
+    bottom,top=pts[:,1].min(),pts[:,1].max()
+    edge=project(pts[np.argmax(sign*pts[:,0])])[0]
+    def width(a,b,offset):
+        if b-a<.001:return
+        at=edge+sign*offset if offset else project([x,a])[0]
+        y,z=(project([x,h])[1] for h in (a,b))
+        if offset:
+            for h in (a,b):
+                start=project(pts[pts[:,1]==h][0] if h in (bottom,top) else [x,h])
+                c.line(start[0]+sign*.6,start[1],at+sign*1.3,start[1])
+        c.line(at,y,at,z)
+        for h,s in ((y,1),(z,-1)):
+            for k in (-1,1):c.line(at,h,at+k*.4,h+s*1.6)
+        c.saveState()
+        c.translate(at+sign*2.35,(y+z)/2)
+        c.rotate(90)
+        label(c,0,0,num(b-a),3.1)
+        c.restoreState()
+    width(low+t/2,high-t/2,0)
+    width(low-t/2,high+t/2,7)
+    if top-bottom>high-low+t+.01:width(bottom,top,15)
+
+
 def section_dims(c,d,axis,project,contours,scale):
     c.saveState()
     c.setLineWidth(.16)
@@ -134,13 +190,20 @@ def section_dims(c,d,axis,project,contours,scale):
     lo,hi=pts.min(0),pts.max(0)
     left,bottom=project(lo)
     right,top=project(hi)
+    captions,widths,reach,skip=_section_arcs(d,axis)
+    if captions:
+        # Laisser le cartouche libre sous B-B, même lorsque la coupe remplit le cadre.
+        extra=18 if any(i==-1 for _,i in reach) else 24
+        label(c,(left+right)/2,bottom-extra,"     ".join(captions),2.85,105,"Helvetica-Bold")
+    if len(widths)==1:_u_widths(c,pts,project,*widths[0],d.t)
     for end,sign in enumerate((-1,1)):
         side=2*axis+end
         heading=0.
         def pos(p):
             return project([sign*(d.half[axis,end]+p[0]),p[1]])
-        for (length,turn),(a,b) in zip(d.edges[side],d.dimension_segments(side)):
+        for i,((length,turn),(a,b)) in enumerate(zip(d.edges[side],d.dimension_segments(side))):
             heading+=turn
+            if (side,i) in skip:continue
             t=np.radians(heading)
             u=np.array([sign*np.cos(t),np.sin(t)])
             n=np.array([-u[1],u[0]])*sign*(-1 if turn>0 else 1)
@@ -149,13 +212,20 @@ def section_dims(c,d,axis,project,contours,scale):
             # The section may miss a trimmed flange entirely.
             physical=np.array([sign*(d.half[axis,end]+mid[0]),mid[1]])
             if np.any(physical<lo-d.t) or np.any(physical>hi+d.t):continue
-            span=length*scale
-            q=p+span*u
+            before,after=reach.get((side,i),(0,0))
+            length+=before+after
+            origin=p
+            p=p-before*scale*u
+            q=p+length*scale*u
             dist=7.5
             outside=abs(u[1])>.999999 and abs(turn)==90
-            if outside:
-                n=np.array([sign,0.])
-                dist=sign*((right if sign>0 else left)-p[0])+7
+            if (side,i) in reach:
+                if ((p+q-project(lo)-project(hi))@n)<0:n=-n
+                dist=max(8,np.max((project(pts)-p)@n)+6)
+            elif outside:
+                lateral=(-1 if p[0]<(left+right)/2 else 1) if captions else sign
+                n=np.array([lateral,0.])
+                dist=lateral*((right if lateral>0 else left)-p[0])+7
             for point in (p,q):
                 start=.9
                 if outside:
@@ -174,7 +244,8 @@ def section_dims(c,d,axis,project,contours,scale):
             c.rotate(rot-180 if rot>90.01 else rot+180 if rot<-90.01 else rot)
             label(c,0,0,num(length),3.1)
             c.restoreState()
-            if abs(abs(turn)-90)<1e-5:continue
+            if before or abs(abs(turn)-90)<1e-5:continue
+            p=origin
             r=7 if abs(turn)>90 else 6
             center=p.copy()
             if abs(turn)>90:
@@ -192,10 +263,14 @@ def section_dims(c,d,axis,project,contours,scale):
                 c.line(*(center+v*r),*elbow)
                 c.line(*elbow,*(point+[sign*4,0]))
             label(c,*point,num(180-abs(turn))+"°",3.1)
-    x0=project([-d.base[axis]/2,0])[0]
-    x1=project([d.base[axis]/2,0])[0]
-    dimension(c,x0,bottom-3,x1-x0,d.base[axis])
-    if abs(hi[0]-lo[0]-d.base[axis])>.01:
+    ex0,ex1=(reach.get((2*axis+end,-1),(0,0))[1] for end in (0,1))
+    x0=project([-d.base[axis]/2-ex0,0])[0]
+    x1=project([d.base[axis]/2+ex1,0])[0]
+    if (ex0 or ex1) and hi[1]<-lo[1]:
+        dimension(c,x0,top+3,x1-x0,d.base[axis]+ex0+ex1,above=True)
+    else:
+        dimension(c,x0,bottom-3,x1-x0,d.base[axis]+ex0+ex1)
+    if not (ex0 or ex1) and abs(hi[0]-lo[0]-d.base[axis])>.01:
         dimension(c,left,bottom-10,right-left,hi[0]-lo[0])
     c.restoreState()
 
@@ -409,6 +484,17 @@ def mark_bends(c, d, polys, project, ids, protected=()):
     c.setDash()
     c.setStrokeGray(0)
     outline = project(np.vstack(polys))
+    tags=dict(ids)
+    for arc in pass_groups(d):
+        keys=[(arc.side,i) for i in range(arc.start,arc.end+1)]
+        numbers=sorted(ids[k] for k in keys)
+        if numbers[-1]-numbers[0]+1!=len(keys):continue
+        visible=[k for k in keys if k in targets]
+        if not visible:continue
+        middle=visible[len(visible)//2]
+        tags[middle]=f"{numbers[0]}–{numbers[-1]}"
+        for key in visible:
+            if key!=middle:del targets[key]
     # Aligner les bulles sur les plis. Seuls les groupes trop serrés
     # sont écartés, dans leur ordre géométrique, sans changer les numéros.
     for axis in (0,1):
@@ -446,30 +532,84 @@ def mark_bends(c, d, polys, project, ids, protected=()):
             c.setFillGray(1)
             c.circle(*q,3.5,fill=1)
             c.setFillGray(0)
-            label(c,*q,str(ids[key]),3.3,6,"Helvetica-Bold")
+            label(c,*q,str(tags[key]),3.3,6,"Helvetica-Bold")
     c.restoreState()
 
 
-def bend_table(c,d,rows):
+def plan_sequence(editor):
+    """Un ordre optimisé reste valable seulement pour la pièce effectivement simulée."""
+    snapshot=getattr(editor,"sim_order",None)
+    if not snapshot:return None
+    signature,order=snapshot
+    d=editor.design
+    if signature!=(d.base.tolist(),d.t,d.material,d.v,d.edges,d.trims,editor.cuts,editor.corners):
+        return None
+    if len(order)!=d.n or set(order)!=set(d.bend_order()):return None
+    return order,getattr(editor,"sim_feeds",None)
+
+
+def _pass_measures(d,order=None,feeds=None):
+    """Les écarts au millième se cumulent jusqu'à la cote finale sans dérive."""
+    if order is None:order=d.bend_order()
+    slots={key:n for n,key in enumerate(order)}
+    measures={}
+    for arc in pass_groups(d):
+        pos=angle=0.
+        last=None
+        indices=sorted(range(arc.start,arc.end+1),key=lambda i:slots[arc.side,i])
+        for i in indices:
+            step=i-arc.start
+            n=slots[arc.side,i]
+            if last is None:
+                pitch=0.
+            elif (abs(i-last)!=1 or slots[arc.side,last]!=n-1 or
+                  (feeds is not None and n-1 not in feeds)):
+                # La butée reprend une nouvelle référence, sans avance entre les deux séries.
+                pos=0.
+                pitch=None
+            else:
+                start=round(pos,3)
+                pos+=arc.pitches[min(i,last)-arc.start]
+                pitch=round(pos,3)-start
+            initial=round(angle,3)
+            angle+=abs(arc.angles[step])
+            measures[arc.side,i]=(pitch,round(angle,3)-initial)
+            last=i
+    return measures
+
+
+def bend_table(c,d,rows,measures):
     widths = [13,10,11,16,16,13]
     data = [("Repère","Côté","Sens","Angle int.","Cote ext.","Ri est.")]
+    if measures:
+        widths.extend([16,15])
+        data[0]+= ("Pas (mm)","Pliage")
+    def precise(value):
+        return f"{value:.3f}".replace(".",",")
     for (side,i),n in rows:
         length,turn = d.edges[side][i]
-        data.append((f"Pli {n}",("X-","X+","Y-","Y+")[side],
-                     "Haut" if turn>0 else "Bas",num(180-abs(turn))+"°",
-                     num(length),num(d.r)))
+        step=(side,i) in measures
+        pitch,angle=measures.get((side,i),(0,abs(turn)))
+        fmt=precise if step else num
+        row=(f"Pli {n}",("X-","X+","Y-","Y+")[side],
+             "Haut" if turn>0 else "Bas",fmt(180-angle)+"°",fmt(length),num(d.r))
+        if measures:
+            advance="Reprise" if pitch is None else precise(pitch) if pitch else ""
+            row+=(advance,precise(angle)+"°" if step else "")
+        data.append(row)
     c.setLineWidth(.18)
+    origin=278.5 if measures else 301.5
     for i, row in enumerate(data):
-        x,y = 301.5,180-i*5
+        x,y = origin,180-i*5
         for w, text in zip(widths,row):
             c.setFillGray(.91 if not i else 1)
             c.rect(x,y,w,5,fill=int(i==0))
             c.setFillGray(0)
-            label(c,x+w/2,y+2.5,text,2.85,w-2,"Helvetica-Bold" if not i or x==301.5 else "Helvetica")
+            label(c,x+w/2,y+2.5,text,2.85,w-2,"Helvetica-Bold" if not i or x==origin else "Helvetica")
             x += w
 
 
-def export_pdf(path, d, cuts, corners, rep, sections=(0.,0.), stock=(), *, offsets=None, layers=False):
+def export_pdf(path, d, cuts, corners, rep, sections=(0.,0.), stock=(), sequence=None, *, offsets=None, layers=False):
     if hasattr(d,'blank'):
         flat,pts,faces,body=d.blank,d.pts,d.faces,d.body
     else:
@@ -482,7 +622,10 @@ def export_pdf(path, d, cuts, corners, rep, sections=(0.,0.), stock=(), *, offse
         raise ValueError("Contour du développé introuvable.")
     slices = [body.rotate((-90,0,0)).slice(-sections[0]),
               body.transform(((0.,1.,0.,0.),(0.,0.,1.,0.),(1.,0.,0.,0.))).slice(sections[1])]
-    ids = {key:n for n,key in enumerate(d.bend_order(),1)}
+    order,feeds=sequence if sequence is not None else (d.bend_order(),None)
+    ids = {key:n for n,key in enumerate(order,1)}
+    measures=_pass_measures(d,order,feeds)
+    has_arcs=bool(measures)
     rows = list(ids.items())
     pages = max(1,(len(rows)+16)//17)
     path = Path(path)
@@ -511,7 +654,7 @@ def export_pdf(path, d, cuts, corners, rep, sections=(0.,0.), stock=(), *, offse
             c.setLineWidth(.35)
             captions={}
             begin('flat')
-            project,ext = view(c,polys,(135,194),(214,104),"DÉVELOPPÉ",265,manual=scales.get("flat"),heading=heading("flat"))
+            project,ext = view(c,polys,(135,194),(214,104),"DÉVELOPPÉ",279 if has_arcs else 265,manual=scales.get("flat"),heading=heading("flat"))
             protected=corner_dimensions(c,polys,project)
             section_marks(c,project,polys,sections)
             mark_bends(c,d,polys,project,ids,protected)
@@ -522,7 +665,8 @@ def export_pdf(path, d, cuts, corners, rep, sections=(0.,0.), stock=(), *, offse
                 title = ("COUPE A-A","COUPE B-B")[i]
                 x = 70+i*127
                 if contours:
-                    view(c,contours,(x,81),(94,47),title,118,True,(d,i),scales.get("xy"[i]),heading("xy"[i]))
+                    room=(94,42) if has_arcs else (94,47)
+                    view(c,contours,(x,81),room,title,118,True,(d,i),scales.get("xy"[i]),heading("xy"[i]))
                 else:
                     label(c,x,77,"Hors matière")
                     heading("xy"[i])(x,118,title,94)
@@ -533,7 +677,7 @@ def export_pdf(path, d, cuts, corners, rep, sections=(0.,0.), stock=(), *, offse
             end()
             c.setLineWidth(.35)
             begin('table')
-            bend_table(c,d,rows[17*page:17*(page+1)])
+            bend_table(c,d,rows[17*page:17*(page+1)],measures)
             end()
             c.setLineWidth(.35)
             for key,(x,y,text,width) in captions.items():

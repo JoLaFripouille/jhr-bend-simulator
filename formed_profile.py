@@ -49,7 +49,30 @@ class FormedProfile:
         self.flat_length=sum(self.straights)+sum(b.allowance for b in folds)
         self.vertices,self.triangles=self.mesh(turns)[:2]
 
+    def _long_section(self, angles):
+        """Même discrétisation pour les longues séquences, sans boucle par sommet."""
+        turn=np.radians(angles)
+        heading=np.r_[0.,np.cumsum(turn)]
+        half=self.thickness/2
+        arc=np.array([b.allowance*(1-a/b.turn)+a/b.turn*abs(radians(b.turn))*(b.inner_radius+half)
+                      for a,b in zip(angles,self.bends)])
+        def unit(a):
+            return np.stack((np.cos(a),np.sin(a)),axis=-1)
+        chord=(arc*np.sinc(turn/(2*pi)))[:,None]*unit(heading[:-1]+turn/2)
+        step=self.straights[:,None]*unit(heading)
+        step[1:]+=chord
+        ends=np.cumsum(step,axis=0)
+        f=np.arange(33)/32
+        h=turn[:,None]*f
+        points=ends[:-1,None,:]+(arc[:,None]*f*np.sinc(h/(2*pi)))[:,:,None]*unit(heading[:-1,None]+h/2)
+        directions=heading[:-1,None]+h
+        centers=np.vstack(([0.,0.],points.reshape(-1,2),ends[-1]))
+        normal=half*unit(np.r_[0.,directions.ravel(),heading[-1]]+pi/2)
+        return np.stack((centers+normal,centers-normal),axis=1),list(zip(points[:,16],directions[:,16]))
+
     def section(self,angles):
+        if len(self.bends)>5:
+            return self._long_section(angles)
         # Chaque arc garde deux peaux séparées de l'épaisseur nominale.
         p=np.zeros(2)
         heading=0.
@@ -142,8 +165,17 @@ class BlankDesign:
     """Fond et quatre successions de plis partant des bords vers l’extérieur."""
 
     def bend_order(self):
-        return [(side, i) for side, edge in enumerate(self.edges)
-                for i in reversed(range(len(edge)))]
+        from croquage import groups
+        # Pour un U, former les retours avant les deux demi-arcs, puis fermer au centre.
+        arcs = [g for g in groups(self) if abs(g.turn) >= 179.999]
+        passes = {(g.side, i) for g in arcs for i in range(g.start, g.end+1)}
+        order = [(side, i) for side, edge in enumerate(self.edges)
+                 for i in reversed(range(len(edge))) if (side, i) not in passes]
+        for g in arcs:
+            mid = g.end - g.count//2
+            order.extend((g.side, i) for i in range(g.end, mid, -1))
+            order.extend((g.side, i) for i in range(g.start, mid+1))
+        return order
 
     def __init__(self,base,edges,t,material,v,nose=1.,trims=None):
         self.trims=dict(trims or {})

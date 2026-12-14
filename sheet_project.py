@@ -21,7 +21,7 @@ def sheet_file(source):
 
 def calculate(window,source,folder):
     from new_sheet import NewSheet
-    from sheet_pdf import export_pdf
+    from sheet_pdf import export_pdf,plan_sequence
     from tool_angles import common_tools,SPRING_HIGH,SPRING_DEFAULT
     import shutil
     path=sheet_file(source)
@@ -56,7 +56,7 @@ def calculate(window,source,folder):
     if out.exists():raise FileExistsError("Nom de plan déjà utilisé")
     shutil.copyfile(path,folder/path.name)
     export_pdf(out,d,editor.cuts,editor.corners,editor.rep.text().strip() or path.stem,
-               editor.sections,rows,offsets=editor.print_layout)
+               editor.sections,rows,plan_sequence(editor),offsets=editor.print_layout)
     return dict(pdf=out.name,folds=d.n,alerts=alerts)
 
 

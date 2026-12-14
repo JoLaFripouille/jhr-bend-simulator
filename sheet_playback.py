@@ -1,5 +1,5 @@
 """Animation géométrique de la tôle créée, indépendamment de la presse."""
-from copy import deepcopy
+from copy import copy, deepcopy
 from pathlib import Path
 
 import numpy as np
@@ -40,18 +40,34 @@ def _anchors(points, triangles, cut):
 
 
 class Sequence:
-    def __init__(self, design, cuts, corners):
+    def __init__(self, design, cuts, corners, *, order=None):
         if not design or not design.n:
             raise ValueError("Ajouter au moins un pli avant de simuler.")
         self.design = d = deepcopy(design)
         # Sur chaque rive, plier les lèvres extérieures avant le pli du fond.
-        self.order = d.bend_order()
+        self.order = self._validated_order(order)
         self.flat_branches={}
         self.base, triangles, self.groups = d.mesh(gap=corners.get("gap", 1.))
         final, self.faces = cut_mesh(d, cuts, **corners)
         self.anchors = None
         if not np.array_equal(final, self.base):
             self.anchors = cut_anchors(self.base, triangles, final, self.groups)
+
+    def _validated_order(self, order):
+        if order is None:
+            return self.design.bend_order()
+        order = [tuple(key) for key in order]
+        expected = {(side, i) for side, edge in enumerate(self.design.edges) for i in range(len(edge))}
+        if len(order) != len(expected) or set(order) != expected:
+            raise ValueError("L’ordre doit contenir chaque pli une seule fois.")
+        return order
+
+    def reordered(self, order):
+        """Même géométrie et mêmes ancrages, ordre de lecture indépendant."""
+        seq = copy(self)
+        seq.order = self._validated_order(order)
+        seq.flat_branches = self.flat_branches.copy()
+        return seq
 
     def frame(self, position, *, active=None, angle=None):
         """Position en nombre de plis réalisés, éventuellement fractionnaire."""

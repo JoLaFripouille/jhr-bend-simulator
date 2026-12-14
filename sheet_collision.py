@@ -178,7 +178,23 @@ class ToolCheck:
             del self.paths[key],self.pivots[i]
         return False
 
-    def scan(self,trial,previous=None,progress=None):
+    def check_turn(self,trial,i):
+        move=trial.moves[i]
+        # Contrôler le mouvement réellement affiché, détours compris.
+        samples=dict.fromkeys([55,15,95,33,77,*range(1,110)])
+        for k in samples:
+            u=k/110
+            points=self.transfer(move.at(u),i,u,move)
+            hits=self.check(points,151)
+            if hits:
+                self.hits[i]=(i*200+90+k,tuple(hits))
+                self.notes[i]=f"Retournement {i+1} → {i+2}"
+                return
+
+    def scan(self,trial,previous=None,progress=None,*,limit=None):
+        from croquage_orders import turns
+        changes=turns(trial.part)
+        if changes:previous=None
         from sheet_contacts import FoldContacts
         self.folds=previous.folds if previous else FoldContacts(trial.part.seq)
         indices=list(range(len(trial.targets)))
@@ -190,10 +206,14 @@ class ToolCheck:
             self.notes={i:v for i,v in previous.notes.items() if i not in indices}
             self.paths={k:v for k,v in previous.paths.items() if k[0] not in indices}
             self.pivots={i:v for i,v in previous.pivots.items() if i not in indices}
+        # Les trajectoires corrigées dépendent des poses des deux plis voisins.
+        if changes:
+            indices=list(dict.fromkeys([j for k in changes for j in (k,k+1)]+indices))
+        done=set()
         for n,i in enumerate(indices):
             if progress:
                 title="Bigornes" if previous is not None else "Contrôle des collisions"
-                progress(f"{title} · pli {i+1} sur {len(trial.targets)}",
+                progress(f"{title} · pli {i+1} · {n+1}/{len(indices)}",
                          78+int(20*n/len(indices)) if previous is not None else 8+int(70*n/len(indices)))
             if previous is None:self.folds.scan(trial,i)
             angle=trial.targets[i]
@@ -224,6 +244,14 @@ class ToolCheck:
                     elif phase==20 and "matrice" in hits:
                         self.notes[i]=self.setback(trial,i,hits["matrice"])
                     break
+
+            done.add(i)
+            for k in (i-1,i):
+                if k in changes and k in done and k+1 in done and k not in self.hits:
+                    self.check_turn(trial,k)
+            if limit is not None and len(self.hits)+len(self.folds.events)>=limit:
+                return False
+        return True
 
     def cleared_by_horns(self,trial):
         """Comparer les mêmes poses des plis en conflit, sans modifier la pièce."""

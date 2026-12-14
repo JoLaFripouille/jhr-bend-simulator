@@ -1,34 +1,80 @@
 """Adaptateur entre le profil coté de l'éditeur et la presse."""
 import numpy as np
+from copy import copy, deepcopy
+from math import cos, radians, sin
+from croquage import groups
 from sheet_playback import Sequence
 from geometry import outer_bend_bottom
 from handling import ease,center
 
 
 class SheetPress:
-    def __init__(self,design,cuts,corners):
-        from copy import deepcopy
+    def __init__(self,design,cuts,corners,*,order=None,reversed_passes=None):
         self.cuts,self.corners=deepcopy((cuts,corners))
-        self.seq=Sequence(design,cuts,corners)
+        self.seq=Sequence(design,cuts,corners,order=order)
         self.design=d=self.seq.design
-        self.order=self.seq.order
         self.tri=self.seq.faces
         self.points=self.seq.frame(0)
         self.thickness=d.t
         self.inner_radius=d.r
         self.flat_k=.44
+        self._prepare_order(reversed_passes)
+
+    def reordered(self,order,reversed_passes):
+        """Variante de présentation sans reconstruire ni redécouper la tôle."""
+        part=copy(self)
+        part.seq=self.seq.reordered(order)
+        part._prepare_order(reversed_passes)
+        return part
+
+    def _prepare_order(self,reversed_passes):
+        d=self.design
+        self.order=self.seq.order
         self.lines=[]
         self.origins={}
         self.targets=[]
+        # La pose de la fenêtre inverse X et Y. La première série (indices
+        # décroissants) présente donc le bout libre à l'opérateur en la retournant.
+        arcs=groups(d)
+        if reversed_passes is None:
+            reversed_passes={(g.side,i) for g in arcs
+                             for i in range(g.end,g.end-g.count//2 if abs(g.turn)>=179.999 else g.start-1,-1)}
+        self.reversed_passes=set(reversed_passes)
+        if self.reversed_passes.difference(self.order):
+            raise ValueError("Pli inversé inconnu dans cette séquence.")
+        self.feeds=set()
+        for g in arcs:
+            for n,(first,second) in enumerate(zip(self.order,self.order[1:])):
+                if (first[0]==second[0]==g.side and g.start<=first[1]<=g.end
+                        and g.start<=second[1]<=g.end and abs(first[1]-second[1])==1
+                        and (first in self.reversed_passes)==(second in self.reversed_passes)):
+                    self.feeds.add(n)
+        formed=set()
+        stations=[np.asarray(ids).reshape(-1,2,2) for ids in self.seq.groups]
         for side,i in self.order:
             dim,end=divmod(side,2)
             profile=d.profiles[side]
             fold=profile.bends[i]
             self.targets.append(180-abs(fold.turn))
             start=d.half[dim,end]+sum(profile.straights[1:i+1])+sum(b.allowance for b in profile.bends[:i])
-            ids=np.asarray(self.seq.groups[side]).reshape(-1,2,2)[33*i+15]
+            ids=stations[side][33*i+15]
             lo,hi=np.sort(self.seq.base[ids][:,:,1-dim].mean(axis=1))
-            self.origins[side,i]=start,(lo+hi)/2
+            # Le développé reste la référence des lignes. En presse, le début
+            # de l'arc actif suit les plis précédents, y compris après reprise.
+            y,z,heading=d.half[dim,end],0.,0.
+            for k,previous in enumerate(profile.bends[:i]):
+                if (side,k) in formed:
+                    turn=radians(previous.turn)
+                    chord=2*(previous.inner_radius+d.t/2)*sin(abs(turn)/2)
+                else:
+                    turn,chord=0.,previous.allowance
+                y+=chord*cos(heading+turn/2)
+                z+=chord*sin(heading+turn/2)
+                heading+=turn
+                y+=profile.straights[k+1]*cos(heading)
+                z+=profile.straights[k+1]*sin(heading)
+            self.origins[side,i]=y,z,heading,(lo+hi)/2
+            formed.add((side,i))
             line=np.zeros((2,2))
             line[:,dim]=(2*end-1)*(start+fold.allowance/2)
             line[:,1-dim]=lo,hi
@@ -38,7 +84,7 @@ class SheetPress:
         side,i=key
         d=self.design
         dim,end=divmod(side,2)
-        start,mid=self.origins[key]
+        start,height,heading,mid=self.origins[key]
         fold=d.profiles[side].bends[i]
         points=self.seq.frame(len(done),active=key,angle=angle)
         sign=2*end-1
@@ -46,17 +92,20 @@ class SheetPress:
         a=np.radians(angle/2)
         arc=fold.allowance*(1-angle/abs(fold.turn))+2*a*(d.r+d.t/2)
         r=arc/(2*a) if a else 0
-        u=sign*points[:,dim]-start-arc/2*np.sinc(a/np.pi)
-        v=up*points[:,2]-r*2*np.sin(a/2)**2
+        y=sign*points[:,dim]-start
+        z=points[:,2]-height
+        u=y*cos(heading)+z*sin(heading)-arc/2*np.sinc(a/np.pi)
+        v=up*(z*cos(heading)-y*sin(heading))-r*2*np.sin(a/2)**2
         x=(points[:,1-dim]-mid)*sign*up*(2*dim-1)
         bottom=outer_bend_bottom(r+d.t/2,a,opening/2)
-        return np.column_stack((x,u*np.cos(a)+v*np.sin(a),
+        face=-1 if key in self.reversed_passes else 1
+        return np.column_stack((face*x,face*(u*np.cos(a)+v*np.sin(a)),
                                 v*np.cos(a)-u*np.sin(a)+bottom+d.t/2)),bottom+d.t
 
 
 class Reposition:
     """Rotation rigide entre deux poses du même maillage, retournements compris."""
-    def __init__(self,start,end):
+    def __init__(self,start,end,*,feed=False):
         self.origin=center(start)
         self.target=center(end)
         self.local=start-self.origin
@@ -72,8 +121,8 @@ class Reposition:
         self.cross=np.array([[0,z,-y],[-z,0,x],[y,-x,0]])
         self.angle=np.arctan2(np.sum(rot*self.cross)/2,(np.trace(rot)-1)/2)
         self.target=end.mean(0)-self.local.mean(0)@rot
-        self.lift=max(20.,5.-start[:,2].min())
-        self.clearance=max(180,np.linalg.norm(self.local,axis=1).max()+100)
+        self.lift=0. if feed else max(20.,5.-start[:,2].min())
+        self.clearance=0. if feed else max(180,np.linalg.norm(self.local,axis=1).max()+100)
         if not np.allclose(self.at(1),end,atol=.001):
             raise ValueError("Transfert non rigide entre deux plis.")
 

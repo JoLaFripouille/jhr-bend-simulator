@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QApplication,QDialog,QWidget,QLabel,QMenu,QHBoxLa
     QPushButton,QComboBox,QSpinBox,QDoubleSpinBox,QTableWidget,QHeaderView,QSlider,
     QFileDialog,QMessageBox,QLineEdit,QSplitter,QDockWidget,QMainWindow)
 from formed_profile import BlankDesign
+from croquage import apply_croquage, groups, group_at, pass_count, remap_features
 from sheet_sketch import Sketch,dimension,angle_dim
 from temps_piece import MATERIALS
 from profile_editor import STYLE
@@ -26,6 +27,11 @@ from PySide6.QtGui import QValidator
 
 
 class DecimalField(QDoubleSpinBox):
+    def textFromValue(self,value):
+        if self.decimals()==6:
+            return f"{value:.6f}".rstrip("0").rstrip(".").replace(".",self.locale().decimalPoint())
+        return super().textFromValue(value)
+
     def validate(self,text,pos):
         raw=text.removesuffix(self.suffix()).strip()
         if len(raw)>64 or any(c not in CHARS+" " for c in raw):
@@ -325,7 +331,9 @@ class Drawing(QWidget):
             path=path.subtracted(clip)
         p.drawPath(path)
         if short:self.breaks(p,screen([0,0]),d.t*self.scale)
-        self.targets.append((dimension(p,screen([-d.base[dim]/2+short,0]),screen([d.base[dim]/2-short,0]),number(d.base[dim]),32*direction),dim,-1,0))
+        arcs={ (g.side,j):g for g in groups(d) if g.side//2==dim for j in range(g.start,g.end+1) }
+        if not any((dim*2+e,0) in arcs for e in (0,1)):
+            self.targets.append((dimension(p,screen([-d.base[dim]/2+short,0]),screen([d.base[dim]/2-short,0]),number(d.base[dim]),32*direction),dim,-1,0))
         for end in (0,1):
             i=dim*2+end
             sign=2*end-1
@@ -340,6 +348,11 @@ class Drawing(QWidget):
                 angle+=math.radians(turn)
                 next_q=q+length*np.array([sign*math.cos(angle),math.sin(angle)])
                 a,b=screen(q),screen(next_q)
+                if (i,index) in arcs or (i,index+1) in arcs:
+                    if (i,index) not in arcs:
+                        self.targets.append((angle_dim(p,prev,a,b),i,index,1))
+                    prev,q=a,next_q
+                    continue
                 run=abs(math.cos(angle))
                 rise=abs(math.sin(angle))
                 axes={axis for side,j,axis in self.owner.projections if (side,j)==(i,index)}
@@ -360,7 +373,10 @@ class Drawing(QWidget):
                 q=next_q
             if self.owner.mode.currentIndex() in (4,5,6):
                 for index in range(len(d.edges[i])):
-                    pt=screen(paths[end][33*index+16].mean(axis=0))
+                    arc=arcs.get((i,index))
+                    if arc and index!=arc.start:continue
+                    mid=(arc.start+arc.end)//2 if arc else index
+                    pt=screen(paths[end][33*mid+16].mean(axis=0))
                     self.folds.append((pt,i,index))
                     if self.owner.mode.currentIndex() in (5,6):
                         a,b=[screen(q.mean(axis=0)) for q in paths[end][33*index+32:33*index+34]]
@@ -378,6 +394,9 @@ class Drawing(QWidget):
                     p.drawEllipse(pt,8,8)
                     p.drawLine(pt-QPointF(4,0),pt+QPointF(4,0))
         p.setPen(QColor("#eaf4fb"))
+        if arcs:
+            from croquage_dims import draw_arcs
+            draw_arcs(self,p,d,dim,paths,screen,short,direction)
         p.drawText(QRectF(0,self.height()-30,self.width(),24),Qt.AlignmentFlag.AlignCenter,
                    f"Fond  {number(d.base[dim])} mm    ·    Ép. {number(d.t)} mm    ·    Ri ≈ {number(d.r)} mm")
     def event(self,e):
@@ -420,6 +439,9 @@ class Drawing(QWidget):
         return super().event(e)
 
     def change_dimension(self,side,index,angular):
+        if angular=="arc":
+            self.owner.croquer(side,index)
+            return
         o=self.owner
         if index<0:
             field=o.base[side]
@@ -951,6 +973,7 @@ class NewSheet(QDialog):
         body.setSizes([775,375])
         self.base=[spin(400),spin(160)]
         self.last_base=[400.,160.]
+        for field in self.base:field.setDecimals(6)
         for i,field in enumerate(self.base):
             field.valueChanged.connect(lambda value,index=i:self.resize_base(index,value))
         self.rep=QLineEdit()
@@ -980,15 +1003,15 @@ class NewSheet(QDialog):
             self.sides.append(pick)
         row(tools,*self.sides[:2])
         row(tools,*self.sides[2:])
-        self.table=QTableWidget(0,3)
-        self.table.setHorizontalHeaderLabels(["Ext. (mm)","Angle int.","Sens"])
+        self.table=QTableWidget(0,4)
+        self.table.setHorizontalHeaderLabels(["Ext. (mm)","Angle int.","Sens","Convertir"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.verticalHeader().setDefaultSectionSize(42)
         self.table.setMaximumHeight(150)
         self.table.hide()
         self.folds_button=button("▸ Plis",self.toggle_table)
         self.folds_button.setCheckable(True)
-        tools.addWidget(self.folds_button)
+        row(tools,self.folds_button,button("Ajouter un croquage",lambda:self.croquer(self.side.currentIndex())))
         tools.addWidget(self.table)
         self.dock_host=QMainWindow(panel,Qt.WindowType.Widget)
         self.dock_host.setWindowFlags(Qt.WindowType.Widget)
@@ -1137,8 +1160,10 @@ class NewSheet(QDialog):
         offsets=dict(self.print_layout,revision=revision)
         if fmt=="pdf":
             from sheet_layout import preview
+            from sheet_pdf import plan_sequence
             try:
-                offsets=preview(self,self.design,self.cuts,self.corners,self.rep.text().strip() or "Tole",self.sections,self.inventory[self.machine.currentIndex()],saved=offsets)
+                sequence=plan_sequence(self)
+                offsets=preview(self,self.design,self.cuts,self.corners,self.rep.text().strip() or "Tole",self.sections,self.inventory[self.machine.currentIndex()],sequence,saved=offsets)
             except Exception as exc:
                 QMessageBox.warning(self,"Aperçu PDF",str(exc))
                 return
@@ -1149,7 +1174,7 @@ class NewSheet(QDialog):
         try:
             if fmt=="pdf":
                 from sheet_pdf import export_pdf
-                export_pdf(path,self.design,self.cuts,self.corners,self.rep.text().strip() or Path(path).stem,self.sections,self.inventory[self.machine.currentIndex()],offsets=offsets)
+                export_pdf(path,self.design,self.cuts,self.corners,self.rep.text().strip() or Path(path).stem,self.sections,self.inventory[self.machine.currentIndex()],sequence,offsets=offsets)
             else:
                 (export_step if fmt=="step" else export_dxf)(path,self.design,self.cuts,self.corners)
             self.exports[fmt]=dict(path=str(Path(path).resolve()),revision=revision)
@@ -1362,25 +1387,139 @@ class NewSheet(QDialog):
         self.tool()
         self.refresh()
 
+    def croquer(self,side,index=None):
+        d=self.design
+        if d is None:
+            self.info.setText("Corrigez la géométrie avant le croquage.")
+            return
+        edge=d.edges[side]
+        if index is None:index=len(edge)
+        g=group_at(d,side,index)
+        if g:index=g.start
+        incoming=edge[index-1][0] if index else d.base[side//2]
+        outgoing,turn=edge[index] if index<len(edge) else (40.,90.)
+        if g:
+            incoming,outgoing,turn=g.before,g.after,g.turn
+        elif index<len(edge):
+            back=d.profiles[side].bends[index].setback
+            incoming-=back
+            outgoing-=back
+        dialog=QDialog(self)
+        dialog.setWindowTitle("Croquage · "+LABELS[side])
+        form=QFormLayout(dialog)
+        def field(name,value,unit=" mm",maximum=100000):
+            w=spin(value,.001,maximum,unit)
+            w.setDecimals(3)
+            w.setMinimum(.001)
+            w.setValue(value)
+            form.addRow(name,w)
+            return w
+        diameter=field("Ø extérieur",2*g.outer_radius if g else max(44,4*(d.t+d.r)))
+        angle=field("Angle total",abs(turn),"°",180)
+        presets=QHBoxLayout()
+        for n,title in [(90,"90°"),(180,"U · 180°")]:
+            presets.addWidget(button(title,lambda checked=False,n=n:angle.setValue(n)))
+        form.addRow("",presets)
+        sense=QComboBox()
+        sense.addItems(["Montant","Descendant"])
+        sense.setCurrentIndex(int(turn<0))
+        form.addRow("Sens",sense)
+        before=field("Droit avant tangence",incoming)
+        after=field("Droit après tangence",outgoing)
+        count=QSpinBox()
+        count.setRange(0,256)
+        count.setSpecialValueText("Auto · selon épaisseur")
+        form.addRow("Passes",count)
+        if g and g.count!=pass_count(d,g.outer_radius,g.turn):count.setValue(g.count)
+        summary=QLabel()
+        form.addRow(summary)
+        buttons=QHBoxLayout()
+        ok=button("Appliquer",dialog.accept)
+        buttons.addWidget(button("Annuler",dialog.reject))
+        buttons.addWidget(ok)
+        form.addRow(buttons)
+        initial=tuple(w.value() for w in (diameter,angle,before,after,count))+(sense.currentIndex(),)
+        result=None
+        def update():
+            nonlocal result
+            result=None
+            try:
+                radius=diameter.value()/2
+                sweep=angle.value()*(1-2*sense.currentIndex())
+                n=count.value() or pass_count(d,radius,sweep)
+                if n>256:raise ValueError("Plus de 256 passes. Choisissez un nombre de passes.")
+                base,edges=apply_croquage(d,side,index,radius,sweep,before.value(),after.value(),count=n)
+                cuts,projections,trims=remap_features(d,side,index,base,edges,self.cuts,self.projections)
+                trial=BlankDesign(base,edges,d.t,d.material,d.v,trims=trims)
+                arc=group_at(trial,side,index)
+                if arc is None:raise ValueError("Séquence non reconnue.")
+                summary.setText(f"{arc.count} passes  ·  Pas moyen {arc.pitch:.3f} mm".replace(".",","))
+                result=trial,cuts,projections
+            except (ArithmeticError,ValueError) as exc:
+                summary.setText(str(exc))
+            ok.setEnabled(result is not None)
+        for w in (diameter,angle,before,after,count):w.valueChanged.connect(update)
+        sense.currentIndexChanged.connect(update)
+        update()
+        if not dialog.exec() or result is None:return
+        if g and initial==tuple(w.value() for w in (diameter,angle,before,after,count))+(sense.currentIndex(),):return
+        trial,cuts,projections=result
+        if cuts:
+            from sheet_cut import cut_mesh
+            try:cut_mesh(trial,cuts,**self.corners)
+            except (ArithmeticError,ValueError) as exc:
+                self.info.setText(str(exc)+" · Croquage non appliqué.")
+                return
+        self.finish()
+        self.edges,self.trims,self.cuts,self.projections=trial.edges,trial.trims,cuts,projections
+        axis=side//2
+        with QSignalBlocker(self.base[axis]),QSignalBlocker(self.side):
+            self.base[axis].setValue(trial.base[axis])
+            self.last_base[axis]=self.base[axis].value()
+            self.side.setCurrentIndex(side)
+        self.rows()
+        self.info.setText(summary.text()+" · Double-clic sur l’arc pour modifier.")
+
     def rows(self):
         for i,b in enumerate(self.sides):
             b.setChecked(i==self.side.currentIndex())
         self.section.reset()
         self.table.setRowCount(0)
-        for i,(l,a) in enumerate(self.edges[self.side.currentIndex()]):
-            self.table.insertRow(i)
+        self.table.clearSpans()
+        side=self.side.currentIndex()
+        self.refresh()
+        arcs={i:g for g in groups(self.design) if g.side==side for i in range(g.start,g.end+1)} if self.design else {}
+        for i,(l,a) in enumerate(self.edges[side]):
+            g=arcs.get(i)
+            if g and g.start!=i:continue
+            r=self.table.rowCount()
+            self.table.insertRow(r)
+            if g:
+                self.table.setSpan(r,0,1,3)
+                label=f"Ø {number(2*g.outer_radius)} · {number(abs(g.turn))}° · {g.count} passes"
+                self.table.setCellWidget(r,0,button(label,lambda checked=False,j=i:self.croquer(side,j)))
+                continue
             sense=QComboBox()
             sense.addItems(["+","−"])
             sense.setCurrentIndex(int(a<0))
             for col,w in enumerate([spin(l,suffix=""),spin(180-abs(a),.1,179.9,"°"),sense]):
-                self.table.setCellWidget(i,col,w)
-                (w.currentIndexChanged if col==2 else w.valueChanged).connect(self.edit)
-        self.refresh()
+                self.table.setCellWidget(r,col,w)
+                if col==0 and i+1 in arcs:
+                    w.setValue(arcs[i+1].before)
+                    w.setReadOnly(True)
+                    w.setToolTip("Droit avant tangence · modifier dans Croquage")
+                (w.currentIndexChanged if col==2 else w.valueChanged).connect(
+                    lambda value,j=i,c=col:self.edit(j,c,value))
+            self.table.setCellWidget(r,3,button("Arc",lambda checked=False,j=i:self.croquer(side,j)))
 
-    def edit(self):
+    def edit(self,index,col,value):
         self.finish()
-        cell=self.table.cellWidget
-        self.edges[self.side.currentIndex()]=[(cell(i,0).value(),(180-cell(i,1).value())*(1-2*cell(i,2).currentIndex())) for i in range(self.table.rowCount())]
+        edge=self.edges[self.side.currentIndex()]
+        length,turn=edge[index]
+        if col==0:length=value
+        elif col==1:turn=math.copysign(180-value,turn)
+        else:turn=abs(turn)*(1-2*value)
+        edge[index]=(length,turn)
         self.refresh()
 
     def projection_menu(self,side,index,pos):
@@ -1424,11 +1563,14 @@ class NewSheet(QDialog):
         self.section.setFocus()
 
     def remove(self,side,index):
-        if any(len(c)>5 and tuple(c[-2:])==(side,index) for c in self.cuts):
+        arc=group_at(self.design,side,index)
+        first,last=(arc.start,arc.end) if arc else (index,index)
+        count=last-first+1
+        if any(len(c)>5 and c[-2]==side and first<=c[-1]<=last for c in self.cuts):
             self.info.setText("Retire d’abord les découpes attachées à ce pan.")
             return
         trial=[list(edge) for edge in self.edges]
-        trial[side].pop(index)
+        del trial[side][first:last+1]
         d=self.design
         try:
             BlankDesign(d.base,trial,d.t,d.material,d.v)
@@ -1440,11 +1582,11 @@ class NewSheet(QDialog):
         for k,value in self.trims.items():
             parts=k.split("/")
             if parts[0]==str(side):
-                if int(parts[1])==index:continue
-                if int(parts[1])>index:parts[1]=str(int(parts[1])-1)
+                if first<=int(parts[1])<=last:continue
+                if int(parts[1])>last:parts[1]=str(int(parts[1])-count)
             updated["/".join(parts)]=value
-        self.projections={(s,j-int(s==side and j>index),axis) for s,j,axis in self.projections if (s,j)!=(side,index)}
-        self.cuts=[[*c[:-1],c[-1]-1] if len(c)>5 and c[-2]==side and c[-1]>index else c for c in self.cuts]
+        self.projections={(s,j-count*int(s==side and j>last),axis) for s,j,axis in self.projections if not (s==side and first<=j<=last)}
+        self.cuts=[[*c[:-1],c[-1]-count] if len(c)>5 and c[-2]==side and c[-1]>last else c for c in self.cuts]
         self.trims=updated
         self.edges=trial
         with QSignalBlocker(self.side):

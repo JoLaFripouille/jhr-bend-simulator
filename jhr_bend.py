@@ -875,7 +875,8 @@ class Trial(QWidget):
 
     def sheet_transfers(self):
         from sheet_press import Reposition
-        return [Reposition(self.pose(i,180-self.targets[i])[0],self.pose(i+1,0)[0])
+        return [Reposition(self.pose(i,180-self.targets[i])[0],self.pose(i+1,0)[0],
+                           feed=i in self.part.feeds)
                 for i in range(len(self.order)-1)]
 
     def toggle_horns(self):
@@ -982,6 +983,9 @@ class Trial(QWidget):
             self.editor.dispose_views()
             self.editor.deleteLater()
         self.editor=editor
+        self.sim_design=editor.design
+        from croquage_review import remember
+        remember(editor,self.part)
         self.resume_button.setText("Modifier tôle")
         view=editor.views.get((id(editor),False))
         self.simulated_mesh=tuple(a.copy() for a in view.stretch.mesh) if view else ()
@@ -1255,8 +1259,17 @@ class Trial(QWidget):
         if hasattr(self.part,"seq"):
             from sheet_collision import ToolCheck
             try:
-                self.tool_check=precomputed or ToolCheck(self)
-                if precomputed is None:self.tool_check.scan(self,previous,getattr(self,"load_progress",None))
+                from croquage_review import choose,turns,remember
+                progress=getattr(self,"load_progress",None)
+                if precomputed is not None:
+                    self.tool_check=precomputed
+                elif turns(self.part):
+                    self.tool_check=choose(self,progress)
+                else:
+                    self.tool_check=ToolCheck(self)
+                    self.tool_check.scan(self,previous,progress)
+                if self.editor is not None and self.editor.design is getattr(self,"sim_design",None) and not progress:
+                    remember(self.editor,self.part)
             except (ValueError,RuntimeError):
                 self.tool_check=None
                 self.spring_note.setText("Contrôle des collisions indisponible")
@@ -1271,11 +1284,22 @@ class Trial(QWidget):
                     steps[start+90:start+104]=max(30,distance/7)
                     steps[start+104:start+111]=85
             self.timeline=np.r_[0,np.cumsum(steps)]
+            changes=turns(self.part)
+            if changes:
+                tries=getattr(self.tool_check,"attempts",1)
+                label=f"{len(self.order)} plis · {len(changes)} retournement{'s' if len(changes)>1 else ''} · {tries} essai{'s' if tries>1 else ''}"
+                if not self.tool_check:label="U · Contrôle indisponible"
+                elif self.tool_check.hits or self.tool_check.folds.events:label+=" · Collision à vérifier"
+                if getattr(self.tool_check,"failed",0):label+=" · Essais incomplets"
+                self.count.setText(label)
             for i,button in enumerate(self.bends):
                 button.setStyleSheet("padding:4px")
                 height=f"{outside_height(self.part,self.order[i]):g}".replace(".",",")
                 button.setText(f"Pli {i+1}   ·   {self.part.lines[i][0]}   ·   Cote ext. {height} mm")
                 button.setToolTip("")
+                if i in changes:
+                    button.setText(f"Pli {i+1} · Retourner ensuite ↻")
+                    button.setToolTip("Retourner la pièce après cette passe")
                 if self.tool_check and i in self.tool_check.pivots:
                     shift=self.tool_check.paths[i,True][1]
                     button.setToolTip(f"Bascule et déplacement de {abs(shift):.1f} mm · Butées et bâti à vérifier · Temps de bascule inclus dans l’animation")
