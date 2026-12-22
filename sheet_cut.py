@@ -152,6 +152,12 @@ def cut_anchors(points, triangles, vertices, groups):
 
 def cut_mesh(design, cuts, *, gap=1.0, relief="none", size=3., depth=5., progress=1):
     """Découper dans la position pliée, puis transporter les rives avec leur pan."""
+    if getattr(design,"step_mesh",None):
+        from step_drawing import bind, mapped
+        if cuts or relief!="none" or abs(gap-.3)>1e-6:
+            raise ValueError("Les découpes et angles sont liés au STEP.")
+        binding=bind(design,design.step_mesh)
+        return mapped(binding,design.mesh(progress,gap=gap)[0]),binding[1].copy()
     if cuts and progress != 1:
         folded, triangles, groups = design.mesh(gap=gap)
         moved, _, _ = design.mesh(progress, gap=gap)

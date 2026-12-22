@@ -55,18 +55,21 @@ class Candidate:
     def locate(self,i):
         return type(self.source).locate(self,i)
 
+    def station_center(self,i):
+        return type(self.source).station_center(self,i)
+
 
 def score(check):
     # Une alerte outil et une alerte entre pans sont comptées séparément.
     return len(check.hits)+len(check.folds.events)
 
 
-def choose(trial,progress=None):
+def choose(trial,progress=None,*,orders=None):
     """Privilégier la fermeture centrale puis arrêter au premier cycle sans alerte."""
     best=None
     attempts=0
     failed=0
-    for order,reverse in variants(trial.part.design):
+    for order,reverse in (variants(trial.part.design) if orders is None else orders):
         attempts+=1
         option=trial if order==trial.order and reverse==trial.part.reversed_passes else Candidate(trial,order,reverse)
         def report(message,value):

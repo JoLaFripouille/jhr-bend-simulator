@@ -46,7 +46,15 @@ def cartouche(c, d, rep, ext, page, revision="A"):
         label(c,x,y,s,2.85,w,"Helvetica-Oblique",True)
     for x,s in [(57.5,"Repère"),(82.5,"Qté"),(130,"Profil")]:
         label(c,x,19,s,3,22,"Helvetica-Oblique")
-    label(c,57.5,11.5,rep,5,23,"Helvetica-BoldOblique")
+    if getattr(d,"step_mesh",None):
+        import re
+        match=re.fullmatch(r"(.+)-x([1-9][0-9]*)",rep)
+        label(c,57.5,11.5,"-".join(re.findall(r"^M[0-9]{2}|(?<=-)M[0-9]{2}",rep)) or rep,4,23,"Helvetica-BoldOblique")
+        if match:label(c,82.5,11.5,match[2],4,23,"Helvetica-Bold")
+        label(c,172,24,match[1] if match else rep,3.3,70,"Helvetica-Bold")
+        label(c,227.5,13,"JHR",7,30,"Helvetica-BoldOblique")
+    else:
+        label(c,57.5,11.5,rep,5,23,"Helvetica-BoldOblique")
     label(c,105,3.25,"P L A N   D E   P L I A G E     –     T Ô L E",4.6,205,"Helvetica-Oblique")
     c.restoreState()
 
@@ -690,6 +698,13 @@ def export_pdf(path, d, cuts, corners, rep, sections=(0.,0.), stock=(), sequence
                 end()
             c.rect(8,8,404,281)
             tools_block(c,d,stock)
+            if getattr(d,"step_mesh",None):
+                c.saveState()
+                c.setFillColorRGB(.65,.21,.03)
+                label(c,208,282,"ÉTUDE DE PLIAGE    /    "+rep,4,126,"Helvetica-Bold")
+                for i,txt in enumerate(getattr(d,"batch_notes",())):
+                    label(c,343,122-i*5,txt,3,121,"Helvetica-Bold")
+                c.restoreState()
             c.rect(342,34.5,70,9)
             label(c,344,39,"Plié par",3,16,"Helvetica-Bold",True)
             label(c,14,29,"TRAITS DE PLIAGE",3.2,90,"Helvetica-Bold",True)

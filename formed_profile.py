@@ -177,7 +177,12 @@ class BlankDesign:
             order.extend((g.side, i) for i in range(g.start, mid+1))
         return order
 
-    def __init__(self,base,edges,t,material,v,nose=1.,trims=None):
+    def __init__(self,base,edges,t,material,v,nose=1.,trims=None,step_mesh=None,preferred_punch=None,trial_k=None):
+        if trial_k is not None and (type(trial_k) not in (int,float) or not 0<=trial_k<=1):
+            raise ValueError("Facteur K d’essai invalide")
+        self.trial_k=trial_k
+        self.step_mesh=step_mesh
+        self.preferred_punch=preferred_punch
         self.trims=dict(trims or {})
         if not all(np.isfinite(v) for v in self.trims.values()):raise ValueError('Décalage invalide')
         from bend_rule import RATIO
@@ -185,8 +190,10 @@ class BlankDesign:
         self.t,self.v,self.material=t,v,material
         self.edges=edges
         self.r=max(nose,round(v*RATIO.get(material,.16),4))
-        row=machine_row(material,t,v)
+        row=machine_row(material,t,v) if trial_k is None else None
         self.note=("Dev Flatten · "+row["poincon"][0]+" · pertes interpolées" if row else "Sans table · K 0,44 estimé")
+        if trial_k is not None:
+            self.note=f"Essai · K {trial_k} · hors table atelier".replace(".",",")
         if material not in RATIO:
             self.note+=" · rayon indicatif 16 % du V"
         self.profiles=[]
@@ -200,7 +207,8 @@ class BlankDesign:
             losses=None
             if row:
                 losses=cubic(row["angles"],100-np.array(row["developes"]),[180-abs(a) for a in turns])
-            p=FormedProfile("",1.,t,material,self.r,[self.base[side//2],*lengths],turns,loss=losses)
+            p=FormedProfile("",1.,t,material,self.r,[self.base[side//2],*lengths],turns,loss=losses,
+                            **({"k":trial_k} if trial_k is not None else {}))
             self.profiles.append(p)
             self.half[side//2,side%2]-=p.bends[0].setback
             self.flat[side//2]+=p.flat_length-self.base[side//2]

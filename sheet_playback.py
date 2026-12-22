@@ -48,6 +48,28 @@ class Sequence:
         self.order = self._validated_order(order)
         self.flat_branches={}
         self.base, triangles, self.groups = d.mesh(gap=corners.get("gap", 1.))
+        self.binding=None
+        self.wings=None
+        self.paired=False
+        if d.step_mesh and d.step_mesh.get("wing_tabs"):
+            from step_wing import Wings
+            self.wings=Wings(d)
+            self.faces=np.asarray(d.step_mesh["faces"],int)
+            self.anchors=None
+            return
+        if getattr(d,"step_mesh",None):
+            from step_drawing import bind
+            if cuts or corners.get("relief","none")!="none" or abs(corners.get("gap",1)-.3)>1e-6:
+                raise ValueError("Les découpes et angles sont liés au STEP.")
+            self.binding=bind(d,d.step_mesh)
+            _,self.faces,maps=self.binding
+            ids=np.zeros((len(self.binding[0]),4),dtype=int)
+            weights=np.zeros_like(ids,dtype=float)
+            for mask,dim,indices,w in maps:
+                ids[mask]=indices
+                weights[mask]=w
+            self.anchors=ids,weights
+            return
         final, self.faces = cut_mesh(d, cuts, **corners)
         self.anchors = None
         if not np.array_equal(final, self.base):
@@ -58,6 +80,9 @@ class Sequence:
             return self.design.bend_order()
         order = [tuple(key) for key in order]
         expected = {(side, i) for side, edge in enumerate(self.design.edges) for i in range(len(edge))}
+        if getattr(self,"paired",False):
+            expected.remove((1,0))
+            if not order or order[0]!=(0,0):raise ValueError("Pattes à former ensemble avant les ailes.")
         if len(order) != len(expected) or set(order) != expected:
             raise ValueError("L’ordre doit contenir chaque pli une seule fois.")
         return order
@@ -78,6 +103,8 @@ class Sequence:
         if active is not None:
             side,i = active
             amounts[side][i] = angle / abs(self.design.edges[side][i][1])
+        if self.paired:amounts[1][0]=amounts[0][0]
+        if self.wings:return self.wings.frame(amounts)
         for side, profile in enumerate(self.design.profiles):
             if profile is None or np.all(amounts[side] == 1):
                 continue
@@ -96,6 +123,9 @@ class Sequence:
             coords[ids, dim] = (2*end-1)*(self.design.half[dim, end]
                                           + branch[:, None, :, 0]-profile.straights[0])
             coords[ids, 2] = branch[:, None, :, 1]
+        if self.binding is not None:
+            from step_drawing import mapped
+            return mapped(self.binding,coords)
         if self.anchors is not None:
             ids, weights = self.anchors
             coords = np.einsum("ij,ijk->ik", weights, coords[ids])

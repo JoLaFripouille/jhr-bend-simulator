@@ -20,6 +20,21 @@ class SheetPress:
         self.flat_k=.44
         self._prepare_order(reversed_passes)
 
+    def pair_tabs(self,capacity,rows,punch,die):
+        if not self.seq.wings or not self.design.step_mesh.get("aligned"):return False
+        if self.order[:2]!=[(0,0),(1,0)] or self.targets[0]!=self.targets[1]:return False
+        _,a,b=self.lines[0]
+        _,c,d=self.lines[1]
+        if abs(a[0]-c[0])>1e-5 or b[1]>=c[1]:return False
+        span=int(np.ceil(max(d[1]-a[1],max(np.linalg.norm(q-p) for _,p,q in self.lines))))
+        if span>capacity:return False
+        for kind,ref in (("Poinçon",punch),("Matrice",die)):
+            if rows and sum(n*max(q-held,0) for k,r,n,q,held in rows if (k,r)==(kind,ref))<span:return False
+        self.seq.paired=True
+        self.seq.order=self.order[:1]+self.order[2:]
+        self._prepare_order(set())
+        return True
+
     def reordered(self,order,reversed_passes):
         """Variante de présentation sans reconstruire ni redécouper la tôle."""
         part=copy(self)
@@ -59,6 +74,12 @@ class SheetPress:
             start=d.half[dim,end]+sum(profile.straights[1:i+1])+sum(b.allowance for b in profile.bends[:i])
             ids=stations[side][33*i+15]
             lo,hi=np.sort(self.seq.base[ids][:,:,1-dim].mean(axis=1))
+            if d.step_mesh and d.n==3 and any(d.edges[:2]) and any(d.edges[2:]):
+                # La patte transversale et le U ont des rives décalées.
+                mask=np.asarray(d.step_mesh["tags"])==2*side+i
+                axial=np.asarray(d.step_mesh["points"])[mask,1-dim]
+                if len(axial) and np.ptp(axial)>0:
+                    lo,hi=axial.min(),axial.max()
             # Le développé reste la référence des lignes. En presse, le début
             # de l'arc actif suit les plis précédents, y compris après reprise.
             y,z,heading=d.half[dim,end],0.,0.
@@ -73,6 +94,12 @@ class SheetPress:
                 heading+=turn
                 y+=profile.straights[k+1]*cos(heading)
                 z+=profile.straights[k+1]*sin(heading)
+            if self.seq.wings:
+                lo,hi=self.seq.wings.spans[side]
+                if self.seq.paired and side==0:hi=self.seq.wings.spans[1][1]
+                if side<2:
+                    y=start=self.seq.wings.x0-self.seq.wings.dx
+                    end=0
             self.origins[side,i]=y,z,heading,(lo+hi)/2
             formed.add((side,i))
             line=np.zeros((2,2))
@@ -87,6 +114,7 @@ class SheetPress:
         start,height,heading,mid=self.origins[key]
         fold=d.profiles[side].bends[i]
         points=self.seq.frame(len(done),active=key,angle=angle)
+        if self.seq.wings and side<2:end=0
         sign=2*end-1
         up=np.sign(fold.turn)
         a=np.radians(angle/2)

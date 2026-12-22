@@ -448,6 +448,12 @@ class Trial(QWidget):
 
     def station_center(self,i):
         start,sizes=self.stations[int(i<2 and len(self.stations)>1)]
+        if getattr(getattr(self.part,"seq",None),"paired",False) and i>0:
+            # Laisser la patte déjà formée dépasser du côté libre de la matrice.
+            side,_=self.order[i]
+            left=(side==2) != (self.order[i] in self.part.reversed_passes)
+            half=self.bend_lengths[i]/2
+            return start+half if left else start+sum(sizes)-half
         return start+sum(sizes)/2
 
     def reform(self):
@@ -833,11 +839,14 @@ class Trial(QWidget):
             self.optimize()
         dialog.deleteLater()
 
-    def open_project(self):
+    def open_project(self, *, folder=None):
         from sheet_project import Project
         self.stop()
-        if not hasattr(self,"project"):self.project=Project(self)
-        self.project.exec()
+        if not hasattr(self,"project_dialog"):self.project_dialog=Project(self)
+        if folder is not None:
+            self.project_dialog.folder=folder.resolve()
+            self.project_dialog.reload()
+        self.project_dialog.exec()
 
     def new_sheet(self,*,path=None):
         from new_sheet import NewSheet
@@ -899,7 +908,7 @@ class Trial(QWidget):
                 triangle_mesh(mesh.vert_properties[:,:3],mesh.tri_verts))
         self.sections.remount()
 
-    def install_sheet(self,editor):
+    def install_sheet(self,editor,*,combine=True):
         from sheet_press import SheetPress
         from tool_angles import common_tools,SPRING_HIGH,SPRING_DEFAULT
         from hashlib import sha256
@@ -910,6 +919,7 @@ class Trial(QWidget):
         rows=editor.inventory[machine]
         pair=common_tools(d,rows,delta,references=True)
         punch,angle,die=pair or (self.punch_ref,78,"hors catalogue")
+        if combine and pair:part.pair_tabs(float(editor.machine.currentData()),rows,punch,die)
         note=common_tools(d,rows,delta)[0]
         lengths=[float(np.linalg.norm(b-a)) for _,a,b in part.lines]
         span=int(np.ceil(max(lengths)))
@@ -943,6 +953,13 @@ class Trial(QWidget):
         self.radius_note=d.note
         if self.quote is not None:self.quote.deleteLater()
         self.prepare_time()
+        if part.seq.paired:
+            if not self.tool_check or self.tool_check.hits or self.tool_check.folds.events:
+                return self.install_sheet(editor,combine=False)
+            self.count.setText("4 plis · 3 passes · 2 pattes simultanées")
+        if (d.step_mesh and not d.preferred_punch and d.n==3 and any(d.edges[:2])
+                and any(d.edges[2:]) and self.try_step_punch(editor)):
+            return
         if self.tool_check and self.horns.isEnabled():
             cleared=self.tool_check.cleared_by_horns(self)
             if cleared:
@@ -989,7 +1006,7 @@ class Trial(QWidget):
         self.resume_button.setText("Modifier tôle")
         view=editor.views.get((id(editor),False))
         self.simulated_mesh=tuple(a.copy() for a in view.stretch.mesh) if view else ()
-        self.resume_button.show()
+        self.resume_button.setVisible(not bool(d.step_mesh and d.step_mesh.get("wing_tabs")))
 
     def open_part(self):
         self.stop()
@@ -1003,7 +1020,7 @@ class Trial(QWidget):
         except (OSError,ValueError,RuntimeError) as error:
             QMessageBox.warning(self,"Import STEP",str(error))
 
-    def load_part(self,path):
+    def load_part(self,path,*,material=None):
         from step_import import step_faces,identify_bends,triangulate
         from app import Simulator
         self.stop()
@@ -1019,9 +1036,42 @@ class Trial(QWidget):
                 pass
             else:
                 return self
+            from step_drawing import batch_design
+            from new_sheet import NewSheet
+            try:
+                from step_wing import identify
+                data=identify(geometry) or batch_design(path,geometry=geometry)
+                if data is None:raise ValueError("Aucun pli à 90° reconnu.")
+                if material is not None:data["material"]=material
+                data["v"]=8*data["t"]
+                editor=NewSheet(self)
+                editor.load_design(path,strict=True,import_data=data)
+                if not editor.design:raise ValueError(editor.result.text())
+                from tool_angles import common_tools,SPRING_DEFAULT
+                if not common_tools(editor.design,editor.inventory[editor.machine.currentIndex()],SPRING_DEFAULT[0],references=True):
+                    raise ValueError("Aucun couple poinçon et matrice compatible identifié.")
+                self.install_sheet(editor)
+                return self
+            except (ValueError,RuntimeError) as exc:
+                reason=str(exc)
             from vue_piece import PartView
             mesh=triangulate(*geometry,np.eye(3))
             child=PartView(path,mesh)
+            from step_overlap import preview
+            try:diagnostic=preview(geometry)
+            except (ValueError,RuntimeError,ArithmeticError):diagnostic=None
+            if diagnostic:
+                child.show_development(*diagnostic)
+            else:
+                from step_import import radius_pairs
+                count=len(radius_pairs(geometry[1]))
+                if "pliage en lot" in reason:
+                    reason=f"{count} pli(s) à 90° détecté(s). L’import ne sait pas relier ces faces."
+                child.layout().itemAt(0).widget().setText("Aperçu 3D · Développé non calculé · Faisabilité indéterminée")
+            notice=QLabel("Simulation indisponible · "+reason if not diagnostic else child.diagnosis)
+            notice.setWordWrap(True)
+            notice.setStyleSheet("background:#613c12;color:white;padding:10px;font-weight:bold")
+            child.layout().insertWidget(0,notice)
         else:
             child=Simulator()
             child.load_step(path,geometry)
@@ -1030,6 +1080,35 @@ class Trial(QWidget):
         child.destroyed.connect(lambda *_: self.windows.remove(child) if child in self.windows else None)
         child.show()
         return child
+
+    def try_step_punch(self,editor):
+        """Comparer les poinçons aux contacts relevés avant de rejouer le cycle."""
+        from sheet_collision import ToolCheck,prism as volume
+        from tool_angles import punches,common_tools,SPRING_DEFAULT
+        from copy import copy
+        check=self.tool_check
+        if not check or not check.hits or self.horns.isChecked():return
+        poses=[]
+        for i,(pos,tools) in check.hits.items():
+            if set(tools)!={"poinçon"} or pos%200>90:return
+            phase=pos%200
+            angle,gap=self.bend_phase(i,phase)
+            poses.append(check.motion(*self.pose(i,angle),i,phase,gap))
+        d=copy(editor.design)
+        rows=editor.inventory[editor.machine.currentIndex()]
+        span=self.segments[0][0][0],self.segments[-1][0][1]
+        for ref,_,angle,r in punches():
+            if ref==self.punch_ref or angle>min(self.targets)-SPRING_DEFAULT[0] or r>d.r:continue
+            d.preferred_punch=ref
+            if rows and common_tools(d,rows,SPRING_DEFAULT[0])[1]:continue
+            probe=ToolCheck(self)
+            probe.punch=volume(self.profiles[ref]["section"],span)
+            if any(probe.check(*pose) for pose in poses):continue
+            if not probe.scan(self) or probe.hits or probe.folds.events:continue
+            editor.preferred_punch=ref
+            editor.refresh()
+            self.install_sheet(editor)
+            return True
 
     def finger(self,sign):
         # Contour vu de dessus, Easy-Form p. 6. Épaisseurs et chariot indicatifs.
@@ -1263,6 +1342,9 @@ class Trial(QWidget):
                 progress=getattr(self,"load_progress",None)
                 if precomputed is not None:
                     self.tool_check=precomputed
+                elif self.part.seq.wings:
+                    from step_wing import orders
+                    self.tool_check=choose(self,progress,orders=orders(self.part.seq))
                 elif turns(self.part):
                     self.tool_check=choose(self,progress)
                 else:
@@ -1296,6 +1378,8 @@ class Trial(QWidget):
                 button.setStyleSheet("padding:4px")
                 height=f"{outside_height(self.part,self.order[i]):g}".replace(".",",")
                 button.setText(f"Pli {i+1}   ·   {self.part.lines[i][0]}   ·   Cote ext. {height} mm")
+                if self.part.seq.paired:
+                    button.setText("Passe 1 · Deux pattes ensemble" if i==0 else f"Passe {i+1} · Aile {height} mm")
                 button.setToolTip("")
                 if i in changes:
                     button.setText(f"Pli {i+1} · Retourner ensuite ↻")
@@ -1606,6 +1690,7 @@ if __name__=='__main__':
     parser.add_argument("--self-test",action="store_true",help=argparse.SUPPRESS)
     parser.add_argument("--batch-piece",nargs=2,type=Path,help=argparse.SUPPRESS)
     parser.add_argument("--project",action="store_true")
+    parser.add_argument("--project-dir",type=Path)
     args=parser.parse_args()
     w=Trial(24 if args.v24 else 16,demo=args.self_test and not args.step)
     if args.batch_piece:
@@ -1614,7 +1699,10 @@ if __name__=='__main__':
         w.close()
         raise SystemExit(0)
     w.show()
-    if args.project:QTimer.singleShot(100,w.open_project)
+    if args.project_dir:
+        if not args.project_dir.is_dir():parser.error("Dossier projet absent")
+        QTimer.singleShot(100,lambda:w.open_project(folder=args.project_dir))
+    elif args.project:QTimer.singleShot(100,w.open_project)
     app.processEvents()
     if w.opening==24:
         w.showMaximized()

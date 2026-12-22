@@ -33,11 +33,13 @@ def common_tools(design,rows,delta,*,references=False):
     required=max(sum(design.half[1-i//2]) for i,edge in enumerate(design.edges) if edge)
     def enough(kind,code):
         return sum(n*max(q-held,0) for k,r,n,q,held in rows if (k,r)==(kind,code))>=required
+    preferred=getattr(design,"preferred_punch",None)
     pairs=[]
     for da,table in DIES_BY_ANGLE.items():
         if v not in table:continue
         die=table[v]
         for ref,name,pa,r in punches():
+            if preferred and ref!=preferred:continue
             if r>design.r:continue
             stocked=bool(rows) and enough("Poinçon",ref) and enough("Matrice",die)
             limit=max(pa,da)

@@ -26,3 +26,12 @@ class CommonToolsTest(unittest.TestCase):
         stock[1][-1] = 1
         self.assertTrue(common_tools(self.profile(45),stock,2)[1])
         self.assertIn("TP00091",common_tools(self.profile(90),[],2)[0])
+
+    def test_selected_punch_keeps_v24_and_does_not_change_default(self):
+        d = BlankDesign([400,100],[[],[],[],[(30,-90)]],3,"Aluminium",24)
+        self.assertEqual(common_tools(d,[],2,references=True), ("TP00001",78,"TP00111"))
+        d.preferred_punch = "TP00009"
+        self.assertEqual(common_tools(d,[],2,references=True), ("TP00009",78,"TP00111"))
+        self.assertIn("J10W",common_tools(d,[],2)[0])
+        d.preferred_punch = "inconnu"
+        self.assertIsNone(common_tools(d,[],2,references=True))

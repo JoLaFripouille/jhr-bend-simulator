@@ -923,6 +923,9 @@ class NewSheet(QDialog):
         self.live_timer.setSingleShot(True)
         self.live_timer.timeout.connect(self.render_views)
         self.corners=dict(gap=1.,relief='none',size=3.,depth=5.)
+        self.step_mesh=None
+        self.preferred_punch=None
+        self.trial_k=None
         self.design=None
         root=QVBoxLayout(self)
         def row(layout,*items):
@@ -1599,7 +1602,9 @@ class NewSheet(QDialog):
             v=float(self.v.currentText().upper().replace("V","").replace(",","."))
             if not 0<v<=10000:
                 raise ValueError("Ouverture V à vérifier")
-            d=BlankDesign([f.value() for f in self.base],self.edges,self.t.value(),self.mat.currentText(),v,trims=self.trims)
+            d=BlankDesign([f.value() for f in self.base],self.edges,self.t.value(),self.mat.currentText(),v,trims=self.trims,trial_k=self.trial_k)
+            d.step_mesh=self.step_mesh
+            d.preferred_punch=self.preferred_punch
             self.design=d
             self.history.record()
             from tool_angles import common_tools,SPRING_HIGH,SPRING_DEFAULT
@@ -1643,6 +1648,9 @@ class NewSheet(QDialog):
             path,_=QFileDialog.getSaveFileName(self,"Enregistrer sous",initial,"Tôle (*.json)")
         if not path:return
         payload=dict(print_layout=self.print_layout,exports=self.exports,sections=self.sections,projections=sorted(self.projections),rep=self.rep.text(),trims=self.trims,corners=self.corners,tangent=True,base=d.base.tolist(),edges=self.edges,t=d.t,v=d.v,material=d.material,cuts=self.cuts,machine=self.machine.currentText())
+        if self.step_mesh:payload["step_mesh"]=self.step_mesh
+        if self.preferred_punch:payload["preferred_punch"]=self.preferred_punch
+        if d.trial_k is not None:payload["trial_k"]=d.trial_k
         f=QSaveFile(path)
         data=json.dumps(payload,ensure_ascii=False).encode()
         if not f.open(QIODevice.OpenModeFlag.WriteOnly) or f.write(data)!=len(data) or not f.commit():
@@ -1659,9 +1667,9 @@ class NewSheet(QDialog):
         path,_=QFileDialog.getOpenFileName(self,"Ouvrir","","Tôle (*.json)")
         if path:self.load_design(path)
 
-    def load_design(self,path,*,strict=False):
+    def load_design(self,path,*,strict=False,import_data=None):
         try:
-            data=json.loads(Path(path).read_bytes())
+            data=json.loads(Path(path).read_bytes()) if import_data is None else dict(import_data)
             layout=data.pop("print_layout",{})
             exports=data.pop("exports",{})
             sections=list(map(float,data.pop("sections",[0.,0.])))
@@ -1696,6 +1704,9 @@ class NewSheet(QDialog):
         self.finish()
         self.plan.reset()
         self.history.busy=True
+        self.step_mesh=d.step_mesh
+        self.preferred_punch=d.preferred_punch
+        self.trial_k=d.trial_k
         self.edges=d.edges
         self.projections=projections
         self.rep.setText(rep)
@@ -1718,7 +1729,11 @@ class NewSheet(QDialog):
         self.history.current=None
         self.history.busy=False
         self.rows()
-        self.set_design_path(path)
+        if import_data is None:self.set_design_path(path)
+        else:
+            self.design_path=None
+            self.choose_v()
+            self.refresh()
 
     def corner_dialog(self):
         dialog=QDialog(self)

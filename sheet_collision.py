@@ -96,10 +96,10 @@ class ToolCheck:
             y=lead*turn+(shift-lead)*pull
             return self.rotate(points,angle*turn)+[0,y,lift*rise],height+(151-height)*opening
         # Répartir le temps selon les courses verticales et horizontales.
-        travel=gap*(151-tip+shift)
+        travel=gap*(151-tip+abs(shift))
         rise=ease(travel/(guard+lift))
-        slide=ease((travel-guard-lift)/shift)
-        opening=ease((travel-guard-lift-shift)/(151-tip-guard-lift))
+        slide=ease((travel-guard-lift)/abs(shift))
+        opening=ease((travel-guard-lift-abs(shift))/(151-tip-guard-lift))
         height=tip+(guard+lift)*rise
         return points+[0,shift*slide,lift*rise],height+(151-height)*opening
 
@@ -147,13 +147,14 @@ class ToolCheck:
             return True
 
         start,end=(75,90) if release else (0,20)
-        for shift in (height,2*height,4*height):
+        small=(2,-2,5,-5,10,-10) if release and i==len(trial.targets)-1 else ()
+        for shift in (*small,height,2*height,4*height):
             for fraction in (.5,.7,.3):
                 guard=contact_gap*fraction
                 if guard<=0 or guard+lift+trial.part.thickness>=151:continue
                 self.paths[key]=(guard,shift,lift)
                 if (clear(phase) and all(clear(t) for t in range(start,end+1))
-                        and all(clear(t+.5) for t in range(start,end)) and connection()):
+                        and all(clear(t/4) for t in range(start*4+1,end*4) if t%4) and connection()):
                     return True
                 del self.paths[key]
         if not release:return False
@@ -194,6 +195,8 @@ class ToolCheck:
     def scan(self,trial,previous=None,progress=None,*,limit=None):
         from croquage_orders import turns
         changes=turns(trial.part)
+        if getattr(getattr(trial.part,"seq",None),"paired",False):
+            changes=set(range(len(trial.order)-1))
         if changes:previous=None
         from sheet_contacts import FoldContacts
         self.folds=previous.folds if previous else FoldContacts(trial.part.seq)
@@ -219,7 +222,9 @@ class ToolCheck:
             angle=trial.targets[i]
             last_angle=None
             solid=None
-            for phase in (20,45,70,*range(19,-1,-1),*range(76,91)):
+            # Un retour peut accrocher une arête du poinçon entre deux images.
+            release=(n/4 for n in range(301,361)) if getattr(trial.part.design,"step_mesh",None) else range(76,91)
+            for phase in (20,45,70,*range(19,-1,-1),*release):
                 a,gap=trial.bend_phase(i,phase)
                 if last_angle!=a:
                     points,tip=trial.pose(i,a)

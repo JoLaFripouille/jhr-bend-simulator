@@ -142,6 +142,9 @@ class FoldContacts:
             if self.seq.anchors is not None:
                 source,weights=self.seq.anchors
                 labels=np.where(abs(weights)>1e-8,labels[source],0).max(1)
+            if getattr(self.seq,"wings",None):labels=self.seq.wings.labels[side]
+            if getattr(self.seq,"paired",False) and side==0:
+                labels=np.maximum(labels,self.seq.wings.labels[1])
             tags=labels[self.faces]
             fixed=np.flatnonzero(tags.max(1)==0)
             moving=np.flatnonzero(tags.min(1)==2)
