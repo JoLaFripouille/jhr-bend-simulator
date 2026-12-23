@@ -60,6 +60,31 @@ class TestReview(unittest.TestCase):
         self.assertFalse(c.hits or c.folds.events)
         self.assertEqual(t.order,t.part.design.bend_order())
 
+    def test_asymmetric_u_automatic_and_manual(self):
+        from croquage_review import automatic
+        from formed_profile import BlankDesign
+        from tool_angles import DIES_BY_ANGLE
+        d=BlankDesign([150,24],[[],[],[[24.5,90]],[[103.5,90]]],1.5,"Autre matière",12)
+        t=Check(d)
+        t.spring.value=lambda:2
+        t.full_cycle=True
+        t.profiles={ref:row for row in json.loads(Path(__file__).with_name("LVD.json").read_bytes())["profiles"]
+                    for ref in row["refs"] if ref.startswith("TP")}
+        t.punch_ref="TP00001"
+        t.die_ref=DIES_BY_ANGLE[78][12]
+        c=automatic(t,None,([],3050))
+        self.assertFalse(c.hits or c.folds.events)
+        self.assertEqual(t.order,[(2,0),(3,0)])
+        self.assertEqual(c.mount[0],"TP00005")
+        self.assertEqual(t.punch_flips,set(t.order))
+        pose=t.pose(1,90)
+        self.assertFalse(c.check(*pose,1))
+        c.flips.remove(t.order[1])
+        self.assertIn("poinçon",c.check(*pose,1))
+        self.assertIn(t.order[0],c.flips)
+        c.flips.add(t.order[1])
+        self.assertFalse(c.check(*pose,1))
+
     def test_mid_turn_contact(self):
         t=self.trial(10)
         c=ToolCheck(t)

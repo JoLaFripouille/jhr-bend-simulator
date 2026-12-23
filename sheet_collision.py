@@ -35,6 +35,8 @@ class ToolCheck:
         self.die=prism(trial.die_shape()[0],span)
         if trial.horns.isChecked():
             self.punch=horn_pair(self.punch,span,159)
+        self.flips=set(getattr(trial,"punch_flips",()))
+        self.order=tuple(trial.order)
         self.notes={}
         self.faces=trial.part.tri
         self.face_ids=np.arange(len(self.faces),dtype=np.uint64)+(1<<28)
@@ -42,8 +44,10 @@ class ToolCheck:
         self.paths={}
         self.pivots={}
 
-    def check(self,points,tip):
-        return self.intersections(self.solid(points),tip)
+    def check(self,points,tip,i=0):
+        if points[:,2].max()<tip+self.punch.bounding_box()[2] and points[:,2].min()>self.die.bounding_box()[5]:
+            return {}
+        return self.intersections(self.solid(points),tip,i)
 
     def solid(self,points):
         sheet=Manifold(Mesh64(np.ascontiguousarray(points),self.faces,face_id=self.face_ids))
@@ -51,9 +55,10 @@ class ToolCheck:
             raise ValueError("Maillage non contrôlable")
         return sheet
 
-    def intersections(self,sheet,tip):
+    def intersections(self,sheet,tip,i=0):
+        punch=self.punch.mirror((0,1,0)) if self.order[i] in self.flips else self.punch
         result={}
-        for name,tool in (("matrice",self.die),("poinçon",self.punch.translate((0,0,tip)))):
+        for name,tool in (("matrice",self.die),("poinçon",punch.translate((0,0,tip)))):
             overlap=sheet^tool
             if overlap.status()!=Error.NoError:
                 raise ValueError("Intersection non calculée")
@@ -66,9 +71,9 @@ class ToolCheck:
         co,si=np.cos(angle),np.sin(angle)
         return points@np.array([[1.,0.,0.],[0.,co,si],[0.,-si,co]])
 
-    def folded_contacts(self,points,tip,folded):
+    def folded_contacts(self,points,tip,folded,i=0):
         # Reprojeter les fragments de peau touchés via leur triangle d'origine.
-        for solid in self.check(points,tip).values():
+        for solid in self.check(points,tip,i).values():
             mesh=solid.to_mesh64()
             ids=np.asarray(mesh.face_id,dtype=np.int64)-(1<<28)
             for n in np.flatnonzero((ids>=0)&(ids<len(self.faces))):
@@ -135,14 +140,14 @@ class ToolCheck:
                 a,gap=trial.bend_phase(i,t)
                 samples[t]=(*trial.pose(i,a),gap)
             points,tip,gap=samples[t]
-            return not self.check(*self.motion(points,tip,i,t,gap))
+            return not self.check(*self.motion(points,tip,i,t,gap),i)
 
         j=i if release else i-1
         def connection():
             if 0<=j<len(trial.moves):
                 for n in range(26):
                     u=n/110 if release else 1-n/110
-                    if self.check(self.transfer(trial.moves[j].at(u),j,u,trial.moves[j]),151):
+                    if self.check(self.transfer(trial.moves[j].at(u),j,u,trial.moves[j]),151,j):
                         return False
             return True
 
@@ -186,7 +191,7 @@ class ToolCheck:
         for k in samples:
             u=k/110
             points=self.transfer(move.at(u),i,u,move)
-            hits=self.check(points,151)
+            hits=self.check(points,151,i)
             if hits:
                 self.hits[i]=(i*200+90+k,tuple(hits))
                 self.notes[i]=f"Retournement {i+1} → {i+2}"
@@ -197,6 +202,8 @@ class ToolCheck:
         changes=turns(trial.part)
         if getattr(getattr(trial.part,"seq",None),"paired",False):
             changes=set(range(len(trial.order)-1))
+        full=getattr(trial,"full_cycle",False) or len(trial.order)==2
+        if full:changes=set(range(len(trial.order)-1))
         if changes:previous=None
         from sheet_contacts import FoldContacts
         self.folds=previous.folds if previous else FoldContacts(trial.part.seq)
@@ -223,8 +230,14 @@ class ToolCheck:
             last_angle=None
             solid=None
             # Un retour peut accrocher une arête du poinçon entre deux images.
-            release=(n/4 for n in range(301,361)) if getattr(trial.part.design,"step_mesh",None) else range(76,91)
-            for phase in (20,45,70,*range(19,-1,-1),*release):
+            release=(n/4 for n in range(301,361)) if full or getattr(trial.part.design,"step_mesh",None) else range(76,91)
+            stroke=(*range(21,45),*range(46,70)) if full else ()
+            # Réutilisation locale au même montage, même ordre et même présentation.
+            # Un retrait corrigé dépend aussi du transfert et reste à recalculer.
+            cache=getattr(self,"clear_strokes",None)
+            key=(i,self.order[i] in self.flips)
+            phases=() if cache is not None and key in cache else (20,45,70,*stroke,*range(19,-1,-1),*release)
+            for phase in phases:
                 a,gap=trial.bend_phase(i,phase)
                 if last_angle!=a:
                     points,tip=trial.pose(i,a)
@@ -233,16 +246,16 @@ class ToolCheck:
                 moving,z=self.motion(points,tip,i,phase,gap)
                 if moving is points:
                     if solid is None:solid=self.solid(points)
-                    hits=self.intersections(solid,z)
+                    hits=self.intersections(solid,z,i)
                 else:
-                    hits=self.check(moving,z)
+                    hits=self.check(moving,z,i)
                 if (tuple(hits)==("poinçon",) and (phase<20 or phase>75)
                         and (i,phase>75) not in self.paths
                         and self.try_path(trial,i,phase,(151-tip)*gap)):
                     continue
                 if hits:
                     self.hits[i]=(i*200+phase,tuple(hits))
-                    if phase==70 and not self.check(*trial.pose(i,180-angle)):
+                    if phase==70 and not self.check(*trial.pose(i,180-angle),i):
                         self.notes[i]="Surpliage estimé uniquement · à confirmer"
                     elif phase<20:self.notes[i]="Approche du poinçon"
                     elif phase>75:self.notes[i]="Remontée du poinçon"
@@ -250,6 +263,8 @@ class ToolCheck:
                         self.notes[i]=self.setback(trial,i,hits["matrice"])
                     break
 
+            if cache is not None and i not in self.hits and not any(k[0]==i for k in self.paths):
+                cache.add(key)
             done.add(i)
             for k in (i-1,i):
                 if k in changes and k in done and k+1 in done and k not in self.hits:
@@ -270,7 +285,7 @@ class ToolCheck:
             target=180-trial.targets[i]
             loaded=target+trial.spring.value()
             angles=np.unique(np.r_[np.linspace(0,loaded,13),target])
-            if all(not alternative.check(*trial.pose(i,a)) for a in angles):
+            if all(not alternative.check(*trial.pose(i,a),i) for a in angles):
                 cleared.append(i+1)
         return cleared
 
@@ -305,7 +320,7 @@ class ToolCheck:
                 if not np.array_equal(test.tri,self.faces):return False
                 p,tip=test.press(test.order[:i],test.order[i],0,trial.opening)
                 p[:,:2]*=-1
-                return not self.check(p,tip)
+                return not self.check(p,tip,i)
             except (RuntimeError,ValueError):return False
         a,b=0,10
         while b<10*part.design.base[dim] and not clears(b):

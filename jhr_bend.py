@@ -60,6 +60,7 @@ class BendButton(QPushButton):
 
 
 class Trial(QWidget):
+    full_cycle=True
     def solid(self,section,span,color):
         actor=Preview.solid(self,section,span,color)
         polish(actor,.19 if color[0]>.8 or color[1]>.6 else .11)
@@ -195,6 +196,16 @@ class Trial(QWidget):
         self.punch.setCurrentIndex(self.punch.findData(self.punch_ref))
         self.punch.currentIndexChanged.connect(lambda _:self.change_tools(self.opening,self.punch.currentData()))
         tools.addWidget(self.punch)
+        self.punch_flips=set()
+        self.flip_button=QPushButton("Inverser")
+        self.flip_button.setCheckable(True)
+        self.flip_button.setStyleSheet("QPushButton{padding:7px 9px;font-weight:600} QPushButton:checked{background:#98500d;color:white}")
+        self.flip_button.ensurePolished()
+        self.flip_button.setMinimumWidth(self.flip_button.sizeHint().width())
+        self.flip_button.setToolTip("Inverser le poinçon uniquement pour le pli courant.")
+        self.flip_button.setEnabled(False)
+        self.flip_button.clicked.connect(self.flip_selected)
+        tools.addWidget(self.flip_button)
         self.note=QLabel()
         tools.addWidget(self.note,1)
         tools.addStretch()
@@ -402,12 +413,14 @@ class Trial(QWidget):
         die,half=self.die_shape()
         self.segments=[]
         for start,sizes in self.stations:
-            if hasattr(self.part,"seq") and self.horns.isChecked():sizes=[sum(sizes)]
             for n,size in enumerate(sizes):
                 span=(start,start+size)
                 self.segments.append((span,size,start+size/2))
                 gold=(.97,.63,.22) if n%2 else (.91,.54,.16)
-                self.upper.append(self.solid(section,span,gold))
+                punch_body=self.solid(section,span,gold)
+                punch_body.GetProperty().SetAmbient(.38)
+                punch_body.GetProperty().SetDiffuse(.75)
+                self.upper.append(punch_body)
                 self.upper.append(self.solid(tang,span,gold))
                 self.lower.append(self.solid(die,span,(.22,.67-.07*(n%2),.59)))
                 mark=marking(self.punch.currentText(),size,start+size/2,face,level,room)
@@ -564,6 +577,7 @@ class Trial(QWidget):
             self.part=previous
             raise
         self.moves=moves
+        self.punch_flips.clear()
         self.source_part=part
         self.signature=signature
         self.bend_lengths=lengths
@@ -650,6 +664,24 @@ class Trial(QWidget):
             v,angle,_=self.dies[index]
             self.change_tools(v,self.punch_ref,angle)
 
+    def flip_selected(self,checked):
+        if not self.part or self.index<0:return
+        self.stop()
+        key=self.order[self.index]
+        (self.punch_flips.add if checked else self.punch_flips.discard)(key)
+        if hasattr(self.part,"seq"):
+            self.spring_changed(manual=True)
+        else:
+            self.render(self.slider.value())
+
+    def show_punch_direction(self,i):
+        flipped=self.order[i] in self.punch_flips
+        self.flip_button.setEnabled(True)
+        self.flip_button.setChecked(flipped)
+        self.flip_button.setToolTip(f"Inverser le poinçon uniquement pour le pli courant (pli {i+1}).\nSens actuel : "+("inversé" if flipped else "normal"))
+        for actor in self.upper[:-2]:
+            actor.SetScale(1,-1 if flipped else 1,1)
+
     def change_tools(self,opening,ref,angle=None):
         angle=self.die_angle if angle is None and opening==self.opening else angle or 78
         lower=(opening,angle)!=(self.opening,self.die_angle)
@@ -701,14 +733,14 @@ class Trial(QWidget):
         self.sections.slice.update()
 
     def light_scene(self,on,redraw=True):
-        self.key.SetIntensity(.52 if on else 0)
+        self.key.SetIntensity(.32 if on else 0)
         for lamp,intensity in self.lights:
             lamp.SetIntensity(intensity*(.85 if on else 1))
-        self.renderer.SetSSAORadius(44 if on else 24)
-        self.renderer.SetSSAOBias(.32 if on else .45)
-        self.renderer.SetSSAOKernelSize(48 if on else 32)
-        self.sheet.GetProperty().SetSpecular(.38 if on else .186)
-        self.sheet.GetProperty().SetSpecularPower(25 if on else 46)
+        # L’occlusion écran assombrit les faces réfléchies du poinçon et masque le jeu.
+        self.renderer.SetUseSSAO(False)
+        self.renderer.SetUseFXAA(True)
+        self.sheet.GetProperty().SetSpecular(.12 if on else .08)
+        self.sheet.GetProperty().SetSpecularPower(38)
         if redraw:
             self.canvas.GetRenderWindow().Render()
 
@@ -873,7 +905,7 @@ class Trial(QWidget):
                     k=int(k)
                     a,gap=self.bend_phase(k,t)
                     points,tip=self.sheet_position(k,t,a,gap)
-                    patches.extend(self.tool_check.folded_contacts(points,tip,self.part.seq.frame(len(self.order))))
+                    patches.extend(self.tool_check.folded_contacts(points,tip,self.part.seq.frame(len(self.order)),k))
             view.contacts.set_press(view.stretch.mesh,patches)
             if patches:self.editor.info.setText("Rouge · zones de contact de la dernière simulation")
         self.run_editor(self.editor)
@@ -901,11 +933,12 @@ class Trial(QWidget):
         self.upper.extend(beams)
         if self.horns.isChecked() and hasattr(self.part,"seq"):
             from sheet_collision import horn_pair,prism as volume
-            span=self.segments[0][0]
-            solid=horn_pair(volume(self.profile["section"],span),span,159)
-            mesh=solid.to_mesh64()
-            self.upper[0].GetMapper().GetInputAlgorithm().GetInputAlgorithm().SetInputData(
-                triangle_mesh(mesh.vert_properties[:,:3],mesh.tri_verts))
+            ends=self.segments[0][0][0],self.segments[-1][0][1]
+            for n,(span,_,_) in enumerate(self.segments):
+                solid=horn_pair(volume(self.profile["section"],span),ends,159)
+                mesh=solid.to_mesh64()
+                self.upper[3*n].GetMapper().GetInputAlgorithm().GetInputAlgorithm().SetInputData(
+                    triangle_mesh(mesh.vert_properties[:,:3],mesh.tri_verts))
         self.sections.remount()
 
     def install_sheet(self,editor,*,combine=True):
@@ -922,12 +955,18 @@ class Trial(QWidget):
         if combine and pair:part.pair_tabs(float(editor.machine.currentData()),rows,punch,die)
         note=common_tools(d,rows,delta)[0]
         lengths=[float(np.linalg.norm(b-a)) for _,a,b in part.lines]
+        from planning import sheet_line
+        capacity=float(editor.machine.currentData())
         span=int(np.ceil(max(lengths)))
+        group=sheet_line(span,capacity,rows,punch,die) if pair else ()
+        segmented=bool(group)
+        if group:span=sum(group)
         self.stop()
+        self.punch_flips.clear()
         self.part=self.source_part=part
         self.order,self.targets=part.order,part.targets
         self.bend_lengths=lengths
-        self.stations=[(-span/2,[span])]
+        self.stations=[(-span/2,group or [span])]
         with QSignalBlocker(self.horns):self.horns.setChecked(False)
         self.opening=d.v
         self.die_angle,self.die_ref=angle,die
@@ -952,14 +991,25 @@ class Trial(QWidget):
         self.setWindowTitle(window_title(f"{self.piece_name} · V{d.v:g}"))
         self.radius_note=d.note
         if self.quote is not None:self.quote.deleteLater()
-        self.prepare_time()
+        self.search_stock=(rows,capacity) if pair else None
+        try:
+            self.prepare_time()
+        finally:
+            self.search_stock=None
         if part.seq.paired:
             if not self.tool_check or self.tool_check.hits or self.tool_check.folds.events:
                 return self.install_sheet(editor,combine=False)
             self.count.setText("4 plis · 3 passes · 2 pattes simultanées")
-        if (d.step_mesh and not d.preferred_punch and d.n==3 and any(d.edges[:2])
-                and any(d.edges[2:]) and self.try_step_punch(editor)):
-            return
+        if self.tool_check and hasattr(self.tool_check,"mount"):
+            punch,angle,die,sizes=self.tool_check.mount
+            span=sum(sizes)
+            d.mounted=(punch,angle,die)
+            from copy import copy
+            selected=copy(d)
+            selected.preferred_punch=punch
+            note=common_tools(selected,rows,delta)[0]
+            note+=f" · {self.tool_check.attempts} essai(s) · Recherche non exhaustive"
+            if self.tool_check.failed:note+=" · Essais incomplets"
         if self.tool_check and self.horns.isEnabled():
             cleared=self.tool_check.cleared_by_horns(self)
             if cleared:
@@ -976,24 +1026,34 @@ class Trial(QWidget):
             if conflicts:
                 for group in shorter_lines(max(lengths),rows,punch,die):
                     size=sum(group)
-                    if size<1:continue
+                    if size<1 or size>capacity:continue
                     candidate=ToolCheck(self,(-size/2,size/2))
                     try:
-                        if not any("poinçon" not in candidate.check(*self.pose(i,self.bend_phase(i,previous.hits[i][0]%200)[0]))
+                        if not any("poinçon" not in candidate.check(*self.pose(i,self.bend_phase(i,previous.hits[i][0]%200)[0]),i)
                                    for i in conflicts if previous.hits[i][0]%200 in (20,45,70)):continue
                         candidate.scan(self)
                     except (ValueError,RuntimeError):continue
                     if not set(candidate.hits)<set(previous.hits):continue
                     if any(candidate.hits[i][1]!=previous.hits[i][1] for i in candidate.hits):continue
                     span=size
+                    segmented=True
                     self.stations=[(-size/2,group)]
                     self.remount_tools()
                     self.index=-1
                     self.spring_changed(precomputed=candidate)
                     self.show_machine()
-                    note=f"Retrait maxi {(max(lengths)-size)/2:.2f} mm par bout à confirmer · "+" + ".join(map(str,group))+" mm · "+note
+                    note=f"Retrait maxi {(max(lengths)-size)/2:.2f} mm par bout à confirmer · "+note
                     break
-        self.plan_note.setText(f"Montage théorique {span} mm · Faisabilité indicative · "+note)
+        sizes=self.stations[0][1]
+        if not segmented:
+            mode="Ligne continue théorique · montage non établi"
+        elif not rows:
+            mode="Segments catalogue · stock inconnu"
+        else:
+            mode="Segments disponibles"
+        detail=" + ".join(map(str,sizes))+" mm"
+        self.plan_note.setText(f"{mode} · {span:g} mm · Faisabilité indicative\n"+(detail+"\n" if len(sizes)>1 else "")+note)
+        self.plan_note.setToolTip(detail)
         self.render(0)
         self.reset_view()
         if self.editor is not None and self.editor is not editor:
@@ -1073,6 +1133,18 @@ class Trial(QWidget):
             notice.setStyleSheet("background:#613c12;color:white;padding:10px;font-weight:bold")
             child.layout().insertWidget(0,notice)
         else:
+            from step_u import u_design
+            from new_sheet import NewSheet
+            try:
+                data=u_design(path,geometry)
+                if material is not None:data["material"]=material
+                editor=NewSheet(self)
+                editor.load_design(path,strict=True,import_data=data)
+            except (ValueError,RuntimeError):
+                editor=None
+            if editor is not None and editor.design:
+                self.install_sheet(editor)
+                return self
             child=Simulator()
             child.load_step(path,geometry)
         child.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -1080,35 +1152,6 @@ class Trial(QWidget):
         child.destroyed.connect(lambda *_: self.windows.remove(child) if child in self.windows else None)
         child.show()
         return child
-
-    def try_step_punch(self,editor):
-        """Comparer les poinçons aux contacts relevés avant de rejouer le cycle."""
-        from sheet_collision import ToolCheck,prism as volume
-        from tool_angles import punches,common_tools,SPRING_DEFAULT
-        from copy import copy
-        check=self.tool_check
-        if not check or not check.hits or self.horns.isChecked():return
-        poses=[]
-        for i,(pos,tools) in check.hits.items():
-            if set(tools)!={"poinçon"} or pos%200>90:return
-            phase=pos%200
-            angle,gap=self.bend_phase(i,phase)
-            poses.append(check.motion(*self.pose(i,angle),i,phase,gap))
-        d=copy(editor.design)
-        rows=editor.inventory[editor.machine.currentIndex()]
-        span=self.segments[0][0][0],self.segments[-1][0][1]
-        for ref,_,angle,r in punches():
-            if ref==self.punch_ref or angle>min(self.targets)-SPRING_DEFAULT[0] or r>d.r:continue
-            d.preferred_punch=ref
-            if rows and common_tools(d,rows,SPRING_DEFAULT[0])[1]:continue
-            probe=ToolCheck(self)
-            probe.punch=volume(self.profiles[ref]["section"],span)
-            if any(probe.check(*pose) for pose in poses):continue
-            if not probe.scan(self) or probe.hits or probe.folds.events:continue
-            editor.preferred_punch=ref
-            editor.refresh()
-            self.install_sheet(editor)
-            return True
 
     def finger(self,sign):
         # Contour vu de dessus, Easy-Form p. 6. Épaisseurs et chariot indicatifs.
@@ -1201,9 +1244,8 @@ class Trial(QWidget):
         close=max(close,wide/1.35)
         distance=wide*(close/wide)**weight
         old=cam.GetParallelScale()/slope if cam.GetParallelProjection() else cam.GetDistance()
+        # Le cadrage automatique évolue, le zoom manuel reste relatif à ce cadre.
         gain=1 if reset else old/self.base_distance
-        if length>1000 and weight>0:
-            gain=max(gain,close/distance)
         self.base_distance=distance
         sight=np.array(cam.GetDirectionOfProjection())
         cam.SetPosition(*(target-sight*distance*gain))
@@ -1328,7 +1370,7 @@ class Trial(QWidget):
         minutes,cs=divmod(round(float(ms)/10),6000)
         return f"{minutes:02}:{cs//100:02},{cs%100:02}"
 
-    def spring_changed(self,*_,previous=None,precomputed=None):
+    def spring_changed(self,*_,previous=None,precomputed=None,manual=False):
         self.stop()
         self.tool_check=None
         self.slider.alerts.clear()
@@ -1338,18 +1380,30 @@ class Trial(QWidget):
         if hasattr(self.part,"seq"):
             from sheet_collision import ToolCheck
             try:
-                from croquage_review import choose,turns,remember
+                from croquage_review import turns,remember
                 progress=getattr(self,"load_progress",None)
                 if precomputed is not None:
                     self.tool_check=precomputed
-                elif self.part.seq.wings:
-                    from step_wing import orders
-                    self.tool_check=choose(self,progress,orders=orders(self.part.seq))
-                elif turns(self.part):
-                    self.tool_check=choose(self,progress)
-                else:
+                elif manual:
+                    self.tool_check=ToolCheck(self)
+                    self.tool_check.scan(self)
+                elif previous is not None:
                     self.tool_check=ToolCheck(self)
                     self.tool_check.scan(self,previous,progress)
+                else:
+                    from croquage_review import automatic
+                    self.tool_check=automatic(self,progress,getattr(self,"search_stock",None))
+                    ref,angle,die,sizes=self.tool_check.mount
+                    if (ref,angle,die,sizes)!=(self.punch_ref,self.die_angle,self.die_ref,self.stations[0][1]):
+                        self.punch_ref,self.die_angle,self.die_ref=ref,angle,die
+                        self.profile=self.profiles[ref]
+                        self.stations=[(-sum(sizes)/2,sizes)]
+                        with QSignalBlocker(self.punch):
+                            self.punch.setCurrentIndex(self.punch.findData(ref))
+                        self.sync_die()
+                        self.remount_tools()
+                        self.show_machine()
+                    self.part.design.mounted=(ref,angle,die)
                 if self.editor is not None and self.editor.design is getattr(self,"sim_design",None) and not progress:
                     remember(self.editor,self.part)
             except (ValueError,RuntimeError):
@@ -1388,9 +1442,11 @@ class Trial(QWidget):
                     shift=self.tool_check.paths[i,True][1]
                     button.setToolTip(f"Bascule et déplacement de {abs(shift):.1f} mm · Butées et bâti à vérifier · Temps de bascule inclus dans l’animation")
                     button.setText(button.text()+"   ↻")
+                if self.order[i] in self.punch_flips:
+                    button.setText(button.text()+" · Poinçon inversé")
                 if self.tool_check and (i in self.tool_check.hits or i in self.tool_check.folds.events):self.mark_contact(i)
 
-        self.render(self.slider.value())
+        self.render(self.render_position if manual else self.slider.value())
 
     def mark_contact(self,i):
         button=self.bends[i]
@@ -1460,7 +1516,7 @@ class Trial(QWidget):
         self.contact.VisibilityOff()
         if not self.tool_check:return
         try:
-            overlaps=self.tool_check.check(points,tip)
+            overlaps=self.tool_check.check(points,tip,i)
         except (ValueError,RuntimeError):
             self.status.setText("Contrôle de collision indisponible")
             return
@@ -1543,6 +1599,7 @@ class Trial(QWidget):
         return points,tip+(151-tip)*gap
 
     def render(self,pos):
+        self.render_position=pos
         if self.part is None:
             self.focus=(0,0,0)
             self.status.setText("Aucune pièce")
@@ -1572,6 +1629,7 @@ class Trial(QWidget):
         transfer=i<len(self.order)-1 and t>90
         points,tip=self.sheet_position(i,t,a,gap)
         self.focus=center(points)
+        self.show_punch_direction(i)
         self.phase=(i,t,tip)
         if self.follow.isChecked():
             self.track_bend(reset=self.index<0)

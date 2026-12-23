@@ -108,18 +108,18 @@ def _volume(shape):
     return props.Mass()
 
 
-def read_design(path):
+def read_design(path,geometry=None):
     """Retourner les données de l’éditeur ou refuser une reconstruction avec perte."""
     try:
-        return _read_u(Path(path))
+        return _read_u(Path(path),geometry)
     except ValueError:
         raise
     except Exception as exc:
         raise ValueError("Échec de lecture ou de vérification du solide STEP.") from exc
 
 
-def _read_u(path):
-    solid, faces = step_faces(path)
+def _read_u(path,geometry=None):
+    solid, faces = geometry or step_faces(path)
     try:
         basis, (left,right) = identify_bends(faces)
     except ValueError as exc:

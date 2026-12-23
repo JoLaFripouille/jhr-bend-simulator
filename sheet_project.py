@@ -21,26 +21,33 @@ def project_preset(source):
     return preset
 
 
-def check_order(window, editor, initial):
-    """Tester les retours avant la fermeture du profil, sur le même montage."""
-    from croquage_review import Candidate, remember, score
-    from sheet_collision import ToolCheck
-    if not initial or not score(initial) or not getattr(editor.design, "step_mesh", None):
-        return initial
-    d=editor.design
-    order=d.bend_order()
-    lips=[key for key in order if key[1]==1]
-    short=[key for key in order if key[0]>=2 and len(d.edges[key[0]])==1]
-    wall=[key for key in order if key[1]==0 and len(d.edges[key[0]])==2]
-    ends=[key for key in order if key[0]<2]
-    if not lips or len(wall)!=1 or len(short)!=1:
-        return initial
-    candidate=Candidate(window, short+lips+wall+ends if ends else lips+short+wall, set())
-    check=ToolCheck(candidate)
-    if check.scan(candidate,limit=score(initial)) and score(check)<score(initial):
-        remember(editor,candidate.part)
-        return check
-    return initial
+def step_data(window,source,preset):
+    from batch_step import read_design
+    from atelier import load
+    shop=load()
+    machine=shop["machines"][shop["active"]]
+    from step_import import step_faces, radius_pairs
+    geometry=step_faces(source)
+    try:
+        data=read_design(source,geometry)
+    except ValueError:
+        from step_drawing import batch_design
+        from step_u import u_design
+        from step_wing import identify
+        if len(radius_pairs(geometry[1]))==2:
+            try:data=u_design(source,geometry)
+            except ValueError:data=batch_design(source,geometry=geometry)
+        else:
+            data=identify(geometry) or batch_design(source,geometry=geometry)
+
+    if data is None:return None
+    if preset:
+        if not any(data["edges"]):return data
+        if abs(data["t"]-preset["t"])>.0001:
+            raise ValueError("Épaisseur STEP différente du préréglage 3 mm")
+        data=dict(data,material=preset["material"],v=preset["v"],
+                  machine=machine["name"] if window.saved_machines else "Par défaut · 3 050 mm")
+    return data
 
 
 def calculate(window,source,folder):
@@ -54,23 +61,14 @@ def calculate(window,source,folder):
     preset=project_preset(source)
     alerts=[]
     if source.suffix.lower() in (".step",".stp"):
-        from batch_step import read_design
-        from atelier import load
-        shop=load()
-        machine=shop["machines"][shop["active"]]
-        capacity=float(machine["length"])
-        try:
-            data=read_design(source)
-        except ValueError:
-            from step_drawing import batch_design,export_step_pdf
-            data=batch_design(source)
-            if data is None:return export_step_pdf(source,folder,capacity)
+        data=step_data(window,source,preset)
+        if data is None:
+            from atelier import load
+            from step_drawing import export_step_pdf
+            shop=load()
+            return export_step_pdf(source,folder,float(shop["machines"][shop["active"]]["length"]))
         if preset:
             if not any(data["edges"]):return dict(pdf="",folds=0,alerts=["Sans pli · ignorée"])
-            if abs(data["t"]-preset["t"])>.0001:
-                raise ValueError("Épaisseur STEP différente du préréglage 3 mm")
-            data=dict(data,material=preset["material"],v=preset["v"],
-                      machine=machine["name"] if window.saved_machines else "Par défaut · 3 050 mm")
             alerts.append("Aluminium 3 mm · V24 · rayon estimé")
         path=folder/(source.stem+".json")
         with path.open("x",encoding="utf8") as f:json.dump(data,f,ensure_ascii=False)
@@ -86,6 +84,8 @@ def calculate(window,source,folder):
     raw=json.loads(path.read_bytes())
     if raw.get("machine")!=editor.machine.currentText():alerts.append("Machine absente")
     if d.material=="À renseigner":alerts.append("Matière et V à confirmer")
+    order=d.bend_order()
+    flips=None
     if d.n:
         delta=SPRING_HIGH.get(d.material,SPRING_DEFAULT)[0]
         pair=common_tools(d,rows,delta,references=True)
@@ -101,21 +101,27 @@ def calculate(window,source,folder):
         if not pair:alerts.append("Outillage inconnu · simulation indisponible")
         else:
             window.install_sheet(editor)
-            if (window.punch_ref,window.die_angle,window.die_ref)!=pair:
-                raise ValueError("Montage différent de la sélection du plan")
-            d.mounted=pair
-            c=check_order(window,editor,window.tool_check)
+            d=editor.design
+            d.mounted=(window.punch_ref,window.die_angle,window.die_ref)
+            order=list(window.order)
+            flips=[key in window.punch_flips for key in order]
+            c=window.tool_check
             if max(window.bend_lengths)>float(editor.machine.currentData()) and "Capacité dépassée" not in alerts:
                 alerts.append("Capacité dépassée")
-            if c is None:alerts.append("Contrôle indisponible")
+            if c is None:
+                flips=None
+                alerts.append("Contrôle indisponible")
             else:
+                if getattr(c,"failed",0):alerts.append("Essais incomplets")
                 for i,(_,tools) in sorted(c.hits.items()):
                     alerts.append(f"Pli {i+1} · {', '.join(tools)} "+c.notes.get(i,""))
                 for i,(_,over,_) in sorted(c.folds.events.items()):
                     alerts.append(f"Pli {i+1} · contact entre ailes"+(" au surpliage" if over else ""))
             if "Retrait maxi" in window.plan_note.text():alerts.append("Retrait du poinçon à confirmer")
             if not rows:alerts.append("Stock inconnu")
-            elif common_tools(d,rows,delta)[1]:alerts.append("Outillage à vérifier")
+            elif any(sum(n*max(q-held,0) for k,r,n,q,held in rows if (k,r)==(kind,ref))<max(window.bend_lengths)
+                     for kind,ref in (("Poinçon",window.punch_ref),("Matrice",window.die_ref))):
+                alerts.append("Outillage à vérifier")
     elif preset:return dict(pdf="",folds=0,alerts=["Sans pli · ignorée"])
     else:alerts.append("Sans pli")
     if path==source:
@@ -140,7 +146,8 @@ def calculate(window,source,folder):
                editor.sections,rows,plan_sequence(editor),offsets=editor.print_layout)
     return dict(pdf=out.name,folds=d.n,alerts=alerts,flat=d.flat.tolist(),
                 tools=getattr(d,"mounted",None),
-                order=(plan_sequence(editor) or (d.bend_order(),None))[0],radius=d.r)
+                order=order,punch_flips=flips,radius=d.r,
+                search="Recherche non exhaustive" if flips is not None else "Simulation indisponible")
 
 
 def worker(window,source,folder):
@@ -191,9 +198,25 @@ class Project(QDialog):
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.cellDoubleClicked.connect(self.inspect)
         box.addWidget(self.table)
+        actions=QHBoxLayout()
+        box.addLayout(actions)
+        self.simulate_button=QPushButton("Simuler la pièce")
+        self.simulate_button.clicked.connect(self.simulate)
+        self.simulate_button.setDefault(True)
+        actions.addWidget(self.simulate_button)
+        self.pdf_button=QPushButton("Ouvrir le PDF")
+        self.pdf_button.clicked.connect(self.open_pdf)
+        actions.addWidget(self.pdf_button)
+        actions.addStretch()
+        close=QPushButton("Fermer")
+        close.clicked.connect(self.close)
+        actions.addWidget(close)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.table.currentCellChanged.connect(self.update_buttons)
         self.progress=QProgressBar()
         box.addWidget(self.progress)
-        self.status=QLabel("Double-clic sur un JSON pour modifier la pièce ou sur un PDF pour ouvrir le plan.")
+        self.status=QLabel("Double-clic sur un STEP pour simuler, sur un JSON pour modifier ou sur le PDF pour l’ouvrir.")
         box.addWidget(self.status)
         self.update_buttons()
 
@@ -210,7 +233,12 @@ class Project(QDialog):
         except (ValueError,OSError) as exc:
             QMessageBox.warning(self,"Préréglage",str(exc))
 
-    def update_buttons(self):
+    def update_buttons(self,*_):
+        i=self.table.currentRow()
+        self.simulate_button.setEnabled(0<=i<len(self.files) and not self.proc)
+        item=self.table.item(i,2) if i>=0 else None
+        self.pdf_button.setEnabled(bool(item and item.text() and self.run and not self.proc))
+
         self.preset_button.setEnabled(bool(self.folder and not self.proc and
                                           not (self.folder/PROJECT_SETTINGS).exists()))
         self.history.setEnabled(bool(self.folder and (self.folder/"Plans").is_dir()))
@@ -259,12 +287,22 @@ class Project(QDialog):
                 self.location.setText(f"{self.folder} · STEP aluminium 3 mm V24 · plats ignorés")
             except (ValueError,OSError) as exc:
                 self.location.setText(f"{self.folder} · {exc}")
+        plans=self.folder/"Plans"
+        runs=[d for d in plans.iterdir() if d.is_dir() and any(d.glob("*.pdf"))] if plans.is_dir() else []
+        self.run=max(runs,key=lambda d:max(f.stat().st_mtime for f in d.glob("*.pdf")),default=None)
         self.table.setRowCount(0)
         self.table.setRowCount(len(self.files))
-        for i,p in enumerate(self.files):self.cell(i,0,p.name)
+        for i,p in enumerate(self.files):
+            self.cell(i,0,p.name)
+            if self.run:
+                pdf=self.run/(p.stem+".pdf")
+                if pdf.is_file():
+                    self.cell(i,2,pdf.name)
+                    self.cell(i,3,"Plan existant · "+self.run.name)
+        if self.files:self.table.setCurrentCell(0,0)
         self.progress.setRange(0,max(1,len(self.files)))
         self.progress.setValue(0)
-        self.status.setText(f"{len(self.files)} pièce(s) · Double-clic sur un JSON pour modifier la pièce ou sur un PDF pour ouvrir le plan.")
+        self.status.setText(f"{len(self.files)} pièce(s) · Double-clic sur un STEP pour simuler, sur un JSON pour modifier ou sur le PDF pour l’ouvrir.")
         self.update_buttons()
 
     def cell(self,i,j,text):
@@ -299,16 +337,17 @@ class Project(QDialog):
         self.cell(self.i,3,"Calcul en cours…")
         proc=self.proc=QProcess(self)
         self.update_buttons()
-        proc.finished.connect(lambda code,status:self.done(proc,code))
-        proc.errorOccurred.connect(lambda err:self.done(proc,-1) if err==QProcess.ProcessError.FailedToStart else None)
+        proc.finished.connect(lambda code,status:self.piece_finished(proc,code))
+        proc.errorOccurred.connect(lambda err:self.piece_finished(proc,-1) if err==QProcess.ProcessError.FailedToStart else None)
         proc.setStandardErrorFile(QProcess.nullDevice())
         proc.setStandardOutputFile(QProcess.nullDevice())
         args=[] if getattr(sys,"frozen",False) else ["-B",str(Path(__file__).with_name("jhr_bend.py").resolve())]
         proc.start(sys.executable,args+["--batch-piece",str(p),str(self.run)])
         QTimer.singleShot(180000,proc,lambda:proc.kill() if proc.state()==QProcess.ProcessState.Running else None)
 
-    def done(self,proc,code):
-        if self.proc is not proc:return
+    def piece_finished(self,proc,code):
+        from shiboken6 import isValid
+        if self.proc is not proc or not isValid(proc) or not isValid(self):return
         proc.deleteLater()
         result=self.run/(self.files[self.i].stem+".controle.txt")
         try:
@@ -326,9 +365,7 @@ class Project(QDialog):
             note="Aucun contact détecté" if model.is_file() else "Pièce finie · sans simulation"
             self.cell(self.i,3," · ".join(data["alerts"]) or note)
             self.table.resizeRowToContents(self.i)
-            if self.files[self.i].suffix.lower()!=".json" and model.is_file():
-                self.files[self.i]=model
-                self.cell(self.i,0,model.name)
+
         except (OSError,ValueError,KeyError) as exc:self.cell(self.i,3,"Échec · "+str(exc))
         self.i+=1
         self.progress.setValue(self.i)
@@ -338,22 +375,55 @@ class Project(QDialog):
         self.stopping=True
         self.controls[4].setEnabled(False)
 
+    def open_path(self,path):
+        if not path or not path.exists() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.status.setText("Ouverture impossible · "+str(path or "Aucun plan disponible"))
+
     def open_history(self):
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.folder/"Plans")))
+        self.open_path(self.folder/"Plans")
 
     def open_folder(self):
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.run)))
+        self.open_path(self.run)
+
+    def open_pdf(self):
+        item=self.table.item(self.table.currentRow(),2)
+        if self.run and item and item.text():self.open_path(self.run/item.text())
+        else:self.status.setText("Aucun PDF pour cette pièce. Utilisez Simuler la pièce.")
 
     def inspect(self,i,j):
         if self.proc:return
-        if j==2 or self.files[i].suffix.lower()!=".json":
-            item=self.table.item(i,2)
-            if item and item.text():QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.run/item.text())))
-        elif self.files[i].suffix.lower()==".json":
-            self.parent().new_sheet(path=self.files[i])
+        self.table.setCurrentCell(i,j)
+        if j==2 and self.pdf_button.isEnabled():self.open_pdf()
+        elif self.files[i].suffix.lower()==".json":self.parent().new_sheet(path=self.files[i])
+        else:self.simulate()
+
+    def simulate(self):
+        from new_sheet import NewSheet
+        i=self.table.currentRow()
+        if self.proc or i<0:return
+        source=self.files[i]
+        window=self.parent()
+        editor=NewSheet(window)
+        try:
+            self.status.setText("Lecture de "+source.name)
+            self.status.repaint()
+            data=None
+            if source.suffix.lower()!=".json":
+                data=step_data(window,source,project_preset(source))
+                if not data or not any(data["edges"]):raise ValueError("Aucun pli simulable reconnu.")
+            editor.load_design(source,strict=True,import_data=data)
+            if not editor.design or not editor.design.n:raise ValueError("Pièce sans pli.")
+            editor.simulate()
+            if window.editor is editor:
+                self.accept()
+                return
+            self.status.setText("Simulation indisponible · "+source.name)
+        except (ValueError,RuntimeError,OSError,KeyError,TypeError) as exc:
+            self.status.setText(f"{source.name} · {exc}")
+        editor.deleteLater()
 
     def reject(self):
         if self.proc:
             self.stop()
             self.status.setText("Arrêt après la pièce en cours.")
-        else:super().reject()
+        super().reject()

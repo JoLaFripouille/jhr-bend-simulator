@@ -213,6 +213,29 @@ def open_line(width,data):
         available=Counter(catalog["sets"]["550"])
         available.update({n:int(capacity//n) for n in catalog["solid"]})
         candidates=[("Théorique",available)]
+    match=_cover(width,capacity,candidates)
+    if not match:
+        return (),"Stock compatible V12 insuffisant"
+    _,total,group,ref=match
+    return group,f"{ref} · V12 · {total} mm"
+
+
+def sheet_line(width,capacity,rows,punch,die):
+    """Limiter le dépassement avant de réduire le nombre de tronçons."""
+    if rows:
+        def available(kind,ref):
+            return Counter({n:q-held for k,r,n,q,held in rows if k==kind and r==ref})
+        stock=available("Poinçon",punch)&available("Matrice",die)
+    else:
+        from lvd import DATA
+        catalog=DATA["lengths"]["TP"]
+        stock=Counter(catalog["sets"]["550"])
+        stock.update({n:int(capacity//n) for n in catalog["solid"]})
+    match=_cover(width,int(capacity),[(punch,stock)],tight=True)
+    return match[2] if match else ()
+
+
+def _cover(width,capacity,candidates,*,tight=False):
     matches=[]
     for ref,stock in candidates:
         if not stock:
@@ -230,7 +253,5 @@ def open_line(width,data):
                     if size not in solutions or len(group)+1<len(solutions[size]):
                         solutions[size]=group+(n,)
         matches.extend((len(group),total,group,ref) for total,group in solutions.items() if total>=width)
-    if not matches:
-        return (),"Stock compatible V12 insuffisant"
-    _,total,group,ref=min(matches)
-    return group,f"{ref} · V12 · {total} mm"
+    if not matches:return None
+    return min(matches,key=lambda item:(item[1],item[0])) if tight else min(matches)

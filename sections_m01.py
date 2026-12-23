@@ -205,6 +205,9 @@ class Slice(QWidget):
                 for j in range(1,pts.GetNumberOfPoints()):
                     path.lineTo(*pts.GetPoint(j)[1:])
             if actor in self.trial.upper:
+                if actor.GetScale()[1]<0:
+                    from PySide6.QtGui import QTransform
+                    path=QTransform.fromScale(-1.,1.).map(path)
                 path.translate(0,actor.GetPosition()[2])
             if actor in self.trial.red_tools or actor is self.trial.contact:
                 color=QColor.fromRgbF(*actor.GetProperty().GetColor())
