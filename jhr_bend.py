@@ -1,5 +1,7 @@
 from m01 import M01
 from scene import triangle_mesh
+import sheet_finish
+from edge_relief import EdgeRelief
 from vtkmodules.util.numpy_support import numpy_to_vtk
 from lvd import (DATA, QApplication, QWidget, QTimer, QVBoxLayout, QHBoxLayout, QPushButton,
                  QSlider, Qt, QLabel, OrbitCanvas, vtkRenderer, vtkInteractorStyleTrackballCamera,
@@ -11,7 +13,20 @@ from handling import Transfer, center, ease
 
 import json
 from developpe import Analysis, flat_data, dot, outside_height
-from temps_piece import PieceTime
+from temps_piece import PieceTime,MATERIALS
+
+# Nuances distinctes du catalogue Advance Steel. Aucune équivalence de
+# caractéristiques n'est déduite des désignations historiques JRG2 et J2G3.
+MATERIALS.setdefault("Acier S235JR",None)
+MATERIALS.setdefault("Acier S355J2",None)
+
+def advance_material(key):
+    if not key:return None
+    names={label.casefold():label for label in MATERIALS if label not in ("À renseigner","Autre matière")}
+    names.update({k.removeprefix("acier "):v for k,v in names.items() if k.startswith("acier ")})
+    names.update(stainless_304="Inox 304",stainless_316="Inox 316")
+    return names.get(key.strip().casefold())
+
 from atelier import Workshop, load, check, STATIONS, FILE, select_machine
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from sections_m01 import Sections
@@ -167,7 +182,7 @@ class Trial(QWidget):
         self.fps=QLabel("— FPS")
         self.fps.setFixedWidth(85)
         self.fps.setStyleSheet("color:#79e0be;font-weight:bold")
-        top.addWidget(self.fps)
+        top.addWidget(self.lighting)
         self.frame_clock=QElapsedTimer()
         self.frame_clock.start()
         self.frames=0
@@ -175,9 +190,30 @@ class Trial(QWidget):
         self.fps_timer.timeout.connect(self.show_fps)
         self.fps_timer.start(500)
         lines=flat_data(self.part,self.order,self.part.flat_k)[2] if demo else []
+        def category(text):
+            title=QLabel(text)
+            title.setStyleSheet("color:#8ce5dc;font-weight:bold;padding:3px")
+            return title
+        line=QHBoxLayout()
+        layout.addLayout(line)
+        line.addWidget(category("Pièce"))
+        self.time_button=QPushButton("Matière et temps…")
+        self.time_button.setToolTip("Modifier la matière et le temps par pièce")
+        self.time_button.clicked.connect(self.edit_time)
+        line.addWidget(self.time_button)
+        self.active_title=category("Pli actif")
+        line.addWidget(self.active_title)
+        self.flat_readout=QLabel()
+        self.flat_readout.setWordWrap(True)
+        self.flat_readout.setToolTip("Axe aux deux bords hors tout du développé, indépendamment des butées. Angle intérieur cible.")
+        line.addWidget(self.flat_readout,1)
+        self.details_button=QPushButton("Détails ▾")
+        self.details_button.setCheckable(True)
+        line.addWidget(self.details_button)
         tools=QHBoxLayout()
         layout.addLayout(tools)
-        tools.addWidget(QLabel("Toute la ligne   ·   Matrices"))
+        tools.addWidget(category("Outillage"))
+        tools.addWidget(QLabel("Matrice"))
         self.die_pick=QComboBox()
         self.die_pick.setStyleSheet("QComboBox{background:#30475a;padding:6px}")
         self.die_pick.setMaxVisibleItems(12)
@@ -188,7 +224,7 @@ class Trial(QWidget):
         self.sync_die()
         self.die_pick.currentIndexChanged.connect(self.choose_die)
         tools.addWidget(self.die_pick)
-        tools.addWidget(QLabel("  Poinçons"))
+        tools.addWidget(QLabel("Poinçon"))
         self.punch=QComboBox()
         self.punch.setStyleSheet("QComboBox{background:#30475a;padding:6px}")
         for ref,row in self.profiles.items():
@@ -206,17 +242,36 @@ class Trial(QWidget):
         self.flip_button.setEnabled(False)
         self.flip_button.clicked.connect(self.flip_selected)
         tools.addWidget(self.flip_button)
+        self.radius_label=QLabel()
+        tools.addWidget(self.radius_label)
         self.note=QLabel()
         tools.addWidget(self.note,1)
-        tools.addStretch()
-        line=QHBoxLayout()
-        layout.addLayout(line)
-        self.time_button=QPushButton("Matière et temps…")
-        self.time_button.clicked.connect(self.edit_time)
-        line.addWidget(self.time_button)
+        self.details_panel=QWidget()
+        layout.addWidget(self.details_panel)
+        details=QVBoxLayout(self.details_panel)
+        details.setContentsMargins(4,0,4,0)
+        self.details_panel.hide()
+        self.details_button.toggled.connect(self.details_panel.setVisible)
+        self.details_button.toggled.connect(lambda on:self.details_button.setText("Détails ▴" if on else "Détails ▾"))
         self.time_summary=QLabel()
-        line.addWidget(self.time_summary,1)
-        line.addWidget(self.lighting)
+        details.addWidget(self.time_summary)
+        self.flat_detail=QLabel()
+        self.flat_detail.setWordWrap(True)
+        details.addWidget(self.flat_detail)
+        self.gauge_detail=QLabel()
+        details.addWidget(self.gauge_detail)
+        edge_row=QHBoxLayout()
+        details.addLayout(edge_row)
+        self.relief_enabled=QCheckBox("Relief estimé des chants")
+        self.relief_enabled.setChecked(True)
+        self.relief_enabled.setToolTip("Approximation visuelle sans mesure atelier. Les contrôles automatiques restent sur la géométrie nominale.")
+        edge_row.addWidget(self.relief_enabled)
+        self.edge_test=QPushButton("Tester le relief ici")
+        self.edge_test.clicked.connect(self.test_edge_clearance)
+        edge_row.addWidget(self.edge_test)
+        self.edge_result=QLabel()
+        self.edge_result.setWordWrap(True)
+        edge_row.addWidget(self.edge_result,1)
         self.prepare_time()
         self.canvas=OrbitCanvas(self)
         self.body=QSplitter(Qt.Orientation.Horizontal)
@@ -278,7 +333,8 @@ class Trial(QWidget):
         self.sheet.GetProperty().SetColor(.91,.94,1)
         self.sheet.GetProperty().SetAmbient(.28)
         self.sheet.GetProperty().SetDiffuse(.69)
-        polish(self.sheet,.30)
+        self.finish=sheet_finish.install(self.sheet)
+        self.finish_key=None
         self.renderer.AddActor(self.sheet)
         self.red_tools={}
         self.tool_check=None
@@ -354,7 +410,7 @@ class Trial(QWidget):
         self.slider.valueChanged.connect(self.render)
         footer=self.spring_note=QLabel()
         bottom=QHBoxLayout()
-        layout.addLayout(bottom)
+        details.addLayout(bottom)
         bottom.addWidget(QLabel("Retour élastique"))
         self.auto_spring=QCheckBox("Auto · valeur haute")
         self.auto_spring.setChecked(True)
@@ -372,6 +428,11 @@ class Trial(QWidget):
         self.spring_table.clicked.connect(self.show_spring_table)
         bottom.addWidget(self.spring_table)
         bottom.addWidget(footer,1)
+        bottom.addWidget(self.fps)
+        self.check_warning=QLabel()
+        self.check_warning.setStyleSheet("color:#ffcb78;font-weight:bold")
+        self.check_warning.hide()
+        gauge_row.addWidget(self.check_warning)
         self.apply_spring()
         self.auto_spring.toggled.connect(self.apply_spring)
         self.spring.valueChanged.connect(self.spring_changed)
@@ -398,10 +459,11 @@ class Trial(QWidget):
         self.sidebar.handle(1).setToolTip("Glisser pour répartir la coupe et la liste des plis")
         self.dock_choice.currentIndexChanged.connect(self.arrange_views)
         self.detail=False
-        self.piece_controls=(self.optimize_button,self.plan_note,self.analysis_button,self.time_button,rear,self.follow,self.play,
+        self.piece_controls=(self.optimize_button,self.plan_note,self.analysis_button,self.time_button,self.active_title,self.details_button,rear,self.follow,self.play,
                              self.level,self.speed,self.slider,self.counter,self.gauge,self.auto_spring,self.spring)
         self.display_piece(lines)
         self.render(self.slider.value())
+        self.relief_enabled.toggled.connect(lambda _:self.render(self.render_position))
         self.canvas.fit_bend=self.fit_view
 
     def mount(self):
@@ -550,7 +612,7 @@ class Trial(QWidget):
                 button.setText(f"Pli {i+1}   ·   {lines[i][0]}   ·   Cote ext. {height} mm")
         self.tool_note()
 
-    def install_tray(self,path,part):
+    def install_tray(self,path,part,*,material=None):
         from hashlib import sha256
         signature=sha256(path.read_bytes()).digest()
         if hasattr(self.part,"seq"):
@@ -580,6 +642,7 @@ class Trial(QWidget):
         self.punch_flips.clear()
         self.source_part=part
         self.signature=signature
+        self.tray_material=material
         self.bend_lengths=lengths
         self.high_stops.clear()
         self.mesh.DeepCopy(triangle_mesh(part.points,part.tri))
@@ -796,15 +859,52 @@ class Trial(QWidget):
         duration=(f"{int(minutes)} min " if minutes else "")+f"{seconds:.2f} s"
         self.bend_time.SetInput(" Temps estimé du pli · "+duration.replace(".",",")+" ")
 
+    def show_radii(self):
+        from bend_rule import RATIO
+        t=self.part.thickness
+        material=self.quote.material.currentText()
+        estimate=max(self.profile["radius"],round(self.opening*RATIO.get(material,.16),4))
+        if hasattr(self.part,"seq"):
+            source=(self.part.design.step_mesh or {}).get("radius")
+        else:
+            source=self.source_part.inner_radius if self.signature!=b'demo-5' else None
+        def pair(r):
+            inner,outer=(f"{value:g}".replace(".",",") for value in (r,r+t))
+            return f"R int. {inner} mm · R ext. {outer} mm"
+        label=f"<b style='color:#71e1ed'>Outil estimé · {pair(estimate)}</b>"
+        if source is not None:
+            label+=f"<br>STEP · {pair(source)}"
+        self.radius_label.setText(label)
+
     def prepare_time(self):
         if self.part is None:
+            self.radius_label.clear()
+            self.flat_readout.setText("Importer un STEP pour commencer")
+            self.flat_detail.clear()
             self.time_summary.setText("Importer un STEP pour commencer")
             return
-        self.quote=PieceTime(self,self.signature.hex(),self.part.thickness,self.part.inner_radius,
+        key=self.signature.hex()
+        # Deux pièces de géométrie identique peuvent porter des nuances différentes.
+        # Un choix manuel reste rattaché à la nuance reçue lors de son import.
+        if hasattr(self.part,"seq"):
+            d=self.part.design
+            source=d.material if d.step_mesh else None
+        else:
+            source=getattr(self,"tray_material",None)
+        if source and source!="À renseigner":
+            key+="-"+source.encode().hex()
+        self.quote=PieceTime(self,key,self.part.thickness,self.part.inner_radius,
                              max(self.bend_lengths),min(outside_height(self.part,k) for k in self.order),len(self.order),self.opening,self.atelier)
         if hasattr(self.part,"seq"):
-            self.quote.material.setCurrentText(self.part.design.material)
-        self.time_summary.setText(self.quote.summary+" · "+self.radius_note)
+            d=self.part.design
+            # La saisie atelier est prioritaire pour ce STEP et cette nuance.
+            if not self.quote.settings.contains("material") or (not d.step_mesh and d.material!="À renseigner"):
+                self.quote.material.setCurrentText(d.material)
+        elif getattr(self,"tray_material",None) and not self.quote.settings.contains("material"):
+            self.quote.material.setCurrentText(self.tray_material)
+        self.show_radii()
+        self.time_button.setText(f"{self.quote.material.currentText()} · {self.part.thickness:g} mm  …")
+        self.time_summary.setText(self.quote.summary+" · "+self.radius_note.replace(" · rayon indicatif 16 % du V",""))
 
         if hasattr(self,"auto_spring"):
             self.update_bend_time()
@@ -1074,9 +1174,9 @@ class Trial(QWidget):
         if filename:
             self.open_step(Path(filename))
 
-    def open_step(self,path):
+    def open_step(self,path,*,material=None):
         try:
-            self.load_part(path)
+            self.load_part(path,material=material)
         except (OSError,ValueError,RuntimeError) as error:
             QMessageBox.warning(self,"Import STEP",str(error))
 
@@ -1091,7 +1191,7 @@ class Trial(QWidget):
         except ValueError:
             try:
                 tray=M01.from_step(*geometry)
-                self.install_tray(path,tray)
+                self.install_tray(path,tray,material=material)
             except ValueError:
                 pass
             else:
@@ -1327,8 +1427,36 @@ class Trial(QWidget):
         self.index=-1
         self.render(self.slider.value())
 
+    def show_flat_bend(self,i):
+        part=self.part
+        key=self.order[i]
+        if hasattr(part,"seq"):
+            side,n=key
+            bend=part.design.profiles[side].bends[n]
+            arc=bend.allowance
+            loss=2*bend.setback-arc
+            source="DevFlatten" if part.design.note.startswith("Dev Flatten") else "estimation"
+            points,lines=part.points,part.lines
+        else:
+            points,_,lines=flat_data(part,self.order,part.flat_k)
+            arc=np.pi/2*(part.inner_radius+part.flat_k*part.thickness)
+            loss=2*(part.inner_radius+part.thickness)-arc
+            source="estimation"
+        axis,start,_=lines[i]
+        dim=1 if axis=="X" else 0
+        low,high=("gauche","droite") if dim==0 else ("bas","haut")
+        left=start[dim]-points[:,dim].min()
+        right=points[:,dim].max()-start[dim]
+        self.active_title.setText(f"Pli actif · {i+1}")
+        self.flat_readout.setText((
+            f"{self.targets[i]:g}°   ·   Axe → {low} {left:.2f} mm / {high} {right:.2f} mm"
+            f"   ·   Développé du pli {arc:.3f} mm").replace(".",","))
+        self.flat_detail.setText((
+            f"Pli {i+1} · Arc sur fibre neutre {arc:.3f} mm · Déduction {loss:.3f} mm · {source}").replace(".",","))
+
     def position_gauges(self,i,t):
         if i!=self.index:
+            self.show_flat_bend(i)
             self.stops=np.array(self.locate(i))
             self.level.setChecked(i in self.high_stops)
             self.level.setEnabled(self.order[i] not in (0,2))
@@ -1352,10 +1480,11 @@ class Trial(QWidget):
             z=7 if self.order[i]==1 else self.part.thickness/2
         warning="   ·   Appui à vérifier" if -y<self.opening/2 else ""
         if transfer:
-            self.gauge.setText(f"Transfert vers pli {i+2}   ·   Z1 {targets[0,0]:.0f} mm   ·   Z2 {targets[1,0]:.0f} mm   ·   Origine au milieu de la ligne")
+            self.gauge.setText(f"Transfert vers pli {i+2}")
+            self.gauge_detail.setText(f"Butées · Z1 {targets[0,0]:.0f} mm · Z2 {targets[1,0]:.0f} mm · Origine au milieu de la ligne")
             return
-        self.gauge.setText(f"{state}   ·   Axe au bord {abs(y):.2f} mm   ·   "
-                           f"Contact Z {z:.1f} mm   ·   Entraxe {self.stops[1][0]-self.stops[0][0]:.0f} mm{warning}")
+        self.gauge.setText(f"Butées · {state}   ·   Axe au bord {abs(y):.2f} mm{warning}".replace(".",","))
+        self.gauge_detail.setText(f"Butées · Contact Z {z:.1f} mm · Entraxe {self.stops[1][0]-self.stops[0][0]:.0f} mm".replace(".",","))
 
     def frame_rendered(self,*_):
         self.frames+=1
@@ -1372,6 +1501,7 @@ class Trial(QWidget):
 
     def spring_changed(self,*_,previous=None,precomputed=None,manual=False):
         self.stop()
+        self.check_warning.hide()
         self.tool_check=None
         self.slider.alerts.clear()
         self.slider.update()
@@ -1397,6 +1527,7 @@ class Trial(QWidget):
                     if (ref,angle,die,sizes)!=(self.punch_ref,self.die_angle,self.die_ref,self.stations[0][1]):
                         self.punch_ref,self.die_angle,self.die_ref=ref,angle,die
                         self.profile=self.profiles[ref]
+                        self.show_radii()
                         self.stations=[(-sum(sizes)/2,sizes)]
                         with QSignalBlocker(self.punch):
                             self.punch.setCurrentIndex(self.punch.findData(ref))
@@ -1409,6 +1540,8 @@ class Trial(QWidget):
             except (ValueError,RuntimeError):
                 self.tool_check=None
                 self.spring_note.setText("Contrôle des collisions indisponible")
+            self.check_warning.setText("Contrôle des collisions indisponible")
+            self.check_warning.setVisible(self.tool_check is None)
             # Adapter uniquement la lecture aux grandes courses de manutention.
             steps=np.where(np.arange(len(self.timeline)-1)%200>=90,30.,45.)
             if self.tool_check:
@@ -1598,10 +1731,56 @@ class Trial(QWidget):
                 gap=0
         return points,tip+(151-tip)*gap
 
+    def test_edge_clearance(self):
+        """Essais locaux et discrets, sans alimenter les alertes nominales."""
+        self.stop()
+        i,t,tip=self.phase
+        if not self.tool_check or t>90:
+            self.edge_result.setText("Sélectionner une position de pliage contrôlable.")
+            return
+        def contacts(p):
+            names=list(self.tool_check.check(p,tip,i))
+            if self.tool_check.folds.detect(i,p):
+                names.append("entre ailes")
+            return names
+        try:
+            if contacts(self.nominal):
+                self.edge_result.setText("Contact déjà présent sur la pièce nominale.")
+                return
+            for scale in (.5,1.,1.5,2.):
+                sample=self.relief.deform(self.nominal,i,180-self.inside_angle,scale)
+                delta=np.linalg.norm(sample-self.nominal,axis=1).max()
+                if delta<1e-6:
+                    self.edge_result.setText("Aucun relief modélisé à cette position.")
+                    return
+                hits=contacts(sample)
+                if hits:
+                    self.edge_result.setText(f"Risque estimé · {', '.join(hits)} · relief ×{scale:g} à cette position")
+                    return
+            self.edge_result.setText("Chants modélisés uniquement · aucun contact ici sur 4 essais (×0,5 à ×2).")
+        except (ValueError,RuntimeError):
+            self.edge_result.setText("Contrôle du relief indisponible.")
+
+    def finish_sheet(self,points,i,a):
+        material=self.quote.material.currentText()
+        key=(self.part,tuple(self.order),material)
+        if self.finish_key!=key:
+            flat,_,lines=flat_data(self.part,self.order,self.part.flat_k)
+            sheet_finish.bind(self.mesh,self.sheet,flat,material)
+            self.relief=EdgeRelief(self.part,self.order,flat,lines)
+            self.finish_key=key
+            self.relief_enabled.setEnabled(bool(self.relief.ids.size))
+            self.edge_test.setEnabled(bool(self.relief.ids.size))
+            self.edge_test.setToolTip("Pause et essais indicatifs sur les chants suffisamment maillés. Les autres restent nominaux.")
+        self.edge_result.clear()
+        self.nominal=points
+        return self.relief.deform(points,i,a) if self.relief_enabled.isChecked() else points
+
     def render(self,pos):
         self.render_position=pos
         if self.part is None:
             self.focus=(0,0,0)
+            self.check_warning.hide()
             self.status.setText("Aucune pièce")
             for actor in self.upper:
                 actor.SetPosition(0,0,151)
@@ -1634,7 +1813,8 @@ class Trial(QWidget):
         if self.follow.isChecked():
             self.track_bend(reset=self.index<0)
         self.position_gauges(i,t)
-        self.mesh.GetPoints().SetData(numpy_to_vtk(points,deep=True))
+        display=self.finish_sheet(points,i,a)
+        self.mesh.GetPoints().SetData(numpy_to_vtk(display,deep=True))
         self.mesh.Modified()
 
         for actor in self.upper:
@@ -1648,6 +1828,10 @@ class Trial(QWidget):
         if self.tool_check and i in self.tool_check.pivots and 75<t<115:
             self.status.setText(f"Pli {i+1} · Bascule · Butées et bâti à vérifier")
         self.check_contact(points,tip,i,pos)
+        painted=self.mesh.GetCellData().GetScalars() is not None
+        self.finish.SetUniformi("collisionPaint",int(painted))
+        if painted and display is not points:
+            self.mesh.GetPoints().SetData(numpy_to_vtk(points,deep=True))
         if i==self.index:self.sections.refresh()
         if i!=self.index:
             self.index=i
@@ -1742,6 +1926,7 @@ if __name__=='__main__':
     import argparse
     parser=argparse.ArgumentParser(description="JHR Bend Simulator")
     parser.add_argument("step",nargs="?",type=Path)
+    parser.add_argument("--advance-material",help=argparse.SUPPRESS)
     parser.add_argument("--new-sheet",action="store_true")
     parser.add_argument("--sheet",type=Path)
     parser.add_argument("--v24",action="store_true")
@@ -1792,7 +1977,7 @@ if __name__=='__main__':
         w.close()
         raise SystemExit(0)
     if args.step:
-        w.open_step(args.step)
+        w.open_step(args.step,material=advance_material(args.advance_material))
     if args.new_sheet or args.sheet:
         QTimer.singleShot(100,lambda:w.new_sheet(path=args.sheet))
     app.exec()

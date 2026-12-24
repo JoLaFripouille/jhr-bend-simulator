@@ -2,7 +2,7 @@
 from pathlib import Path
 import numpy as np
 from step_import import step_faces, radius_pairs, triangulate
-from step_profile import profile
+from step_profile import profile, single_bend
 from step_tray import tray, GAP
 from formed_profile import BlankDesign
 
@@ -12,9 +12,12 @@ def batch_design(source,*,geometry=None):
     pairs = radius_pairs(faces)
     if not pairs:
         return None
-    if len(pairs) not in (3, 4):
+    if len(pairs) == 1:
+        data, basis, origin = single_bend(solid, pairs[0])
+    elif len(pairs) in (3, 4):
+        data, basis, origin = (profile if len(pairs)==3 else tray)(solid, faces)
+    else:
         raise ValueError("Profil non reconnu pour le pliage en lot.")
-    data, basis, origin = (profile if len(pairs)==3 else tray)(solid, faces)
     r = pairs[0][1]
     pts, tri = triangulate(solid, faces, basis)
     # Les cylindres du STEP identifient le pli même à la jonction de deux ailes.
@@ -87,6 +90,13 @@ def bind(d, raw):
         dim,end=divmod(side,2)
         sign=2*end-1
         q=np.column_stack([sign*p[:,dim]-ref.half[dim,end],p[:,2]])
+        # Le fond peut dépasser le bout du pli au droit d'une entaille.
+        eligible=np.ones(len(p),dtype=bool)
+        if d.n==1:
+            axial=p[tags==2*side,1-dim]
+            if len(axial):
+                eligible=~root|((p[:,1-dim]>=axial.min()-1e-5)&
+                                (p[:,1-dim]<=axial.max()+1e-5))
         sec=ref.branch(side)
         m=sec.mean(axis=1)
         # Le premier arc occupe 32 intervalles, même pour un pli partiel.
@@ -110,7 +120,7 @@ def bind(d, raw):
                 along=((q-a)@u)/(u@u)
                 dist[(along<-.00001)|(along>1.00001)]=np.inf
             # Un pan voisin peut partager une arête, mais pas ses points intérieurs.
-            mask=(dist<cost+1e-12)&((tags==-1)|(tags==2*side+i//33))&((q[:,0]>=-1e-5) | (i>=33))
+            mask=eligible&(dist<cost+1e-12)&((tags==-1)|(tags==2*side+i//33))&((q[:,0]>=-1e-5) | (i>=33))
 
             if any(groups[2*(1-dim):2*(1-dim)+2]):
                 j=(p[:,1-dim]>0).astype(int)
@@ -152,8 +162,11 @@ def bind(d, raw):
         local=np.sum((q-a)*u,axis=1)/np.sum(u*u,axis=1)
         f[straight]=np.clip(local[straight],0,1)
         z=np.clip(skin[mask]+.5,0,1)
-        z[z<.001]=0
-        z[z>.999]=1
+        # Ne pas fusionner les micro-faces des découpes avec la peau de la tôle.
+        # Les sommets STEP sont arrondis au millionième de millimètre.
+        tol=1e-5/d.t
+        z[z<tol]=0
+        z[z>1-tol]=1
         w=np.column_stack([(1-f)*z,(1-f)*(1-z),f*z,f*(1-z)])
         corners=np.arange(8).reshape(2,2,2)
         start=corners[:,end] if dim else corners[end]

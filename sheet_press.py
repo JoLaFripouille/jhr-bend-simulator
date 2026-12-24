@@ -74,12 +74,14 @@ class SheetPress:
             start=d.half[dim,end]+sum(profile.straights[1:i+1])+sum(b.allowance for b in profile.bends[:i])
             ids=stations[side][33*i+15]
             lo,hi=np.sort(self.seq.base[ids][:,:,1-dim].mean(axis=1))
-            if d.step_mesh and d.n==3 and any(d.edges[:2]) and any(d.edges[2:]):
-                # La patte transversale et le U ont des rives décalées.
+            if d.step_mesh and (d.n==1 or (d.n==3 and any(d.edges[:2]) and any(d.edges[2:]))):
+                # Un retour partiel n’occupe pas toute la largeur du fond.
                 mask=np.asarray(d.step_mesh["tags"])==2*side+i
                 axial=np.asarray(d.step_mesh["points"])[mask,1-dim]
                 if len(axial) and np.ptp(axial)>0:
                     lo,hi=axial.min(),axial.max()
+                elif d.n==1:
+                    raise ValueError("Longueur du pli unique non déterminée.")
             # Le développé reste la référence des lignes. En presse, le début
             # de l'arc actif suit les plis précédents, y compris après reprise.
             y,z,heading=d.half[dim,end],0.,0.

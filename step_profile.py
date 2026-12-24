@@ -33,6 +33,36 @@ def _frame(bends):
     return max(frames, key=lambda frame: abs(frame[0][2, 2]))
 
 
+def single_bend(solid, pair):
+    """Orienter l’aile la moins large sur +Y, même si le fond dépasse le pli."""
+    from step_tray import _vertices
+    bend, radius, thickness = pair
+    outer = radius + thickness
+    vertices = _vertices(solid) - bend.center
+    choices = []
+    for y, down in permutations(bend.radial):
+        z = -down
+        basis = np.array([np.cross(y, z), y, z])
+        local = vertices @ basis.T
+        low, high = local.min(axis=0), local.max(axis=0)
+        if abs(low[2]+outer) > EPS or low[1] >= -EPS or high[2] <= EPS:
+            continue
+        # Le fond peut dépasser la tangence sur les côtés du retour.
+        # Seule la partie au-delà du rayon doit appartenir à l’aile.
+        wing = local[local[:, 2] > EPS]
+        if (wing[:, 1].min() < radius-EPS or wing[:, 1].max() > outer+EPS
+                or not np.isclose(wing[:, 1].max(), outer, rtol=0, atol=EPS)):
+            continue
+        length, width, height = high[0]-low[0], outer-low[1], high[2]+outer
+        shift = np.array([(high[0]+low[0])/2, outer-width/2, -outer])
+        data = dict(base=[round(float(length),6), round(float(width),6)],
+                    t=round(float(thickness),6), edges=[[],[],[],[[round(float(height),6),90.]]])
+        choices.append((np.ptp(wing[:,0]), data, basis, bend.center+basis.T@shift))
+    if not choices:
+        raise ValueError("Faces incompatibles avec une tôle à un pli à 90°.")
+    return min(choices, key=lambda c: c[0])[1:]
+
+
 def cross_profile(solid, pairs):
     """Un U dont une aile porte une patte perpendiculaire."""
     from step_tray import _vertices
