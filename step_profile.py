@@ -33,6 +33,67 @@ def _frame(bends):
     return max(frames, key=lambda frame: abs(frame[0][2, 2]))
 
 
+def angled_wings(solid, faces, pairs):
+    """Un pli par bord du fond. Mesurer chaque aile dans son plan tangent."""
+    from step_tray import _vertices
+    from formed_profile import outside_setback
+    from step_import import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Plane
+    first,r,t=pairs[0]
+    if any(abs(ri-r)>EPS or abs(ti-t)>EPS for _,ri,ti in pairs):
+        raise ValueError("Rayons ou épaisseurs différents entre les plis du fond.")
+    planes=[_vertices(f) for f in faces if BRepAdaptor_Surface(f,True).GetType()==GeomAbs_Plane]
+    def skin(center,normal):
+        return [v-center for v in planes if np.max(abs((v-center)@normal-(r+t)))<EPS]
+    choices=[]
+    for down in first.radial:
+        bottom=skin(first.center,down)
+        if not bottom:continue
+        z=-down
+        y=sum(first.radial)
+        y=y-z*(z@y)
+        y/=np.linalg.norm(y)
+        basis=np.array([np.cross(y,z),y,z])
+        points=np.vstack(bottom)@basis.T
+        limits=np.array([points.min(0)[:2],points.max(0)[:2]]).T.copy()
+        if len(pairs)==1:
+            axial=(_vertices(solid)-first.center)@basis[0]
+            limits[0]=[axial.min(),axial.max()]
+        edges=[[],[],[],[]]
+        sides=[]
+        for bend,_,_ in pairs:
+            if abs((bend.center-first.center)@z)>EPS:break
+            match=[v for v in bend.radial if np.linalg.norm(v-down)>EPS]
+            if len(match)!=1:break
+            normal=match[0]
+            turn=np.arccos(np.clip(normal@down,-1,1))
+            direction=(normal-down*np.cos(turn))/np.sin(turn)
+            local=basis@direction
+            dim=int(np.argmax(abs(local[:2])))
+            if abs(local[1-dim])>EPS:break
+            end=int(local[dim]>0)
+            side=2*dim+end
+            wing=skin(bend.center,normal)
+            if not wing or edges[side]:break
+            wing=np.vstack(wing)
+            straight=max(wing@(np.cos(turn)*direction+np.sin(turn)*z))
+            if straight<=EPS:break
+            angle=round(float(np.degrees(turn)),8)
+            setback=outside_setback(r+t,angle)
+            edges[side]=[[round(float(straight+setback),6),angle]]
+            limits[dim,end]=(bend.center-first.center)@basis[dim]+(2*end-1)*setback
+            sides.append(side)
+        else:
+            size=limits[:,1]-limits[:,0]
+            if min(size)<=EPS:continue
+            origin=first.center+basis.T@np.r_[limits.mean(1),-r-t]
+            data=dict(base=size.round(6).tolist(),t=round(float(t),6),edges=edges)
+            choices.append((np.ptp(wing@basis[0]),data,basis,origin,sides))
+    if not choices:
+        raise ValueError("Les plis inclinés doivent partir de bords distincts d’un même fond rectangulaire.")
+    return min(choices,key=lambda c:c[0])[1:]
+
+
 def single_bend(solid, pair):
     """Orienter l’aile la moins large sur +Y, même si le fond dépasse le pli."""
     from step_tray import _vertices

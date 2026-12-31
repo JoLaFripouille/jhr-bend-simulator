@@ -1,4 +1,5 @@
 from m01 import M01
+from contextlib import contextmanager
 from scene import triangle_mesh
 import sheet_finish
 from edge_relief import EdgeRelief
@@ -170,6 +171,18 @@ class Trial(QWidget):
         self.horns.setToolTip("Comparer deux dégagements de bout simplifiés de 35 mm · stock et compatibilité à vérifier")
         self.horns.toggled.connect(self.toggle_horns)
         top.addWidget(self.horns)
+        self.tip_toggle=QCheckBox("Évasement estimé")
+        self.tip_toggle.setToolTip("Bout libre sans appui · hypothèse de 10 % de la rotation sur la demi-zone libre. Recontrôle les contacts.")
+        self.tip_toggle.toggled.connect(self.toggle_tip)
+        self.repair_button=QPushButton("Régler les problèmes")
+        self.repair_button.setToolTip("Proposer des dégagements de coins sur une copie STEP et relancer son contrôle automatique.")
+        self.repair_button.clicked.connect(self.repair_copy)
+        self.tip_view=QPushButton("Voir le bout")
+        self.tip_view.clicked.connect(self.focus_tip)
+        for control in (self.tip_toggle,self.tip_view,self.repair_button):
+            top.addWidget(control)
+            control.hide()
+        self.repair_views=[]
         top.addStretch()
         from updates import UpdateButton
         self.updates=UpdateButton(self)
@@ -273,6 +286,9 @@ class Trial(QWidget):
         self.edge_result.setWordWrap(True)
         edge_row.addWidget(self.edge_result,1)
         self.prepare_time()
+        from manual_lines import LineBar
+        self.line_bar=LineBar(self)
+        layout.addWidget(self.line_bar)
         self.canvas=OrbitCanvas(self)
         self.body=QSplitter(Qt.Orientation.Horizontal)
         self.sidebar=QSplitter(Qt.Orientation.Vertical)
@@ -327,7 +343,7 @@ class Trial(QWidget):
         beam=(-1500,1500)
         self.upper.append(self.solid(holder_section('10W',159),beam,(.3,.45,.59)))
         self.upper.append(self.solid(rectangle(108,214,282),beam,(.47,.58,.68)))
-        self.solid(rectangle(120,-200,-90),beam,(.43,.54,.66))
+        self.lower_beam=self.solid(rectangle(120,-200,-90),beam,(.43,.54,.66))
         self.mesh=triangle_mesh(self.part.points,self.part.tri) if demo else triangle_mesh([],[])
         self.sheet,_=actor_for(self.mesh)
         self.sheet.GetProperty().SetColor(.91,.94,1)
@@ -469,12 +485,15 @@ class Trial(QWidget):
     def mount(self):
         self.upper=[]
         self.lower=[]
-        section=self.profile['section']
-        face,level,room=flank(section)
         tang=tuple((y,z+159) for y,z in mounting('10W')[0])
-        die,half=self.die_shape()
         self.segments=[]
-        for start,sizes in self.stations:
+        from tool_angles import die_section
+        tools=getattr(getattr(self.part,"layout",None),"tools",None)
+        for k,(start,sizes) in enumerate(self.stations):
+            ref,angle,die_ref,v=tools[k] if tools else (self.punch_ref,self.die_angle,self.die_ref,self.opening)
+            section=self.profiles[ref]['section']
+            face,level,room=flank(section)
+            die,half=die_section(v,angle)
             for n,size in enumerate(sizes):
                 span=(start,start+size)
                 self.segments.append((span,size,start+size/2))
@@ -485,10 +504,10 @@ class Trial(QWidget):
                 self.upper.append(punch_body)
                 self.upper.append(self.solid(tang,span,gold))
                 self.lower.append(self.solid(die,span,(.22,.67-.07*(n%2),.59)))
-                mark=marking(self.punch.currentText(),size,start+size/2,face,level,room)
+                mark=marking(self.punch.itemText(self.punch.findData(ref)),size,start+size/2,face,level,room)
                 self.renderer.AddActor(mark)
                 self.upper.append(mark)
-                stamp=marking(f"V{self.opening} R{self.opening/10:.1f} {self.die_angle}° {self.die_ref}",size,start+size/2,half,-43,58)
+                stamp=marking(f"V{v} R{v/10:.1f} {angle}° {die_ref}",size,start+size/2,half,-43,58)
                 self.renderer.AddActor(stamp)
                 self.lower.append(stamp)
                 start+=size
@@ -522,6 +541,8 @@ class Trial(QWidget):
                 self.slider.setValue(0)
 
     def station_center(self,i):
+        layout=getattr(self.part,"layout",None)
+        if layout is not None:return layout.centers[i]
         start,sizes=self.stations[int(i<2 and len(self.stations)>1)]
         if getattr(getattr(self.part,"seq",None),"paired",False) and i>0:
             # Laisser la patte déjà formée dépasser du côté libre de la matrice.
@@ -530,6 +551,21 @@ class Trial(QWidget):
             half=self.bend_lengths[i]/2
             return start+half if left else start+sum(sizes)-half
         return start+sum(sizes)/2
+
+    def station_index(self,i):
+        layout=getattr(self.part,"layout",None)
+        if layout is not None:return layout.indices[i]
+        return int(i<2 and len(self.stations)>1)
+
+    def show_layout(self,layout):
+        lengths=" / ".join(f"{sum(sizes):g}" for _,sizes in layout.stations)
+        stock="Montage théorique · stock à vérifier" if layout.theoretical else check(
+            self.atelier,self.die_ref,self.punch_ref,layout.stations)
+        if layout.tools:stock=self.line_bar.stock_note(layout)
+        self.plan_note.setText(f"{len(layout.stations)} poste(s) · {lengths} mm\n{stock} · Faisabilité indicative")
+        self.plan_note.setToolTip("\n".join(
+            f"Poste {n+1} · X {start:g} mm · "+" + ".join(f"{v:g}" for v in sizes)+" mm"
+            for n,(start,sizes) in enumerate(layout.stations)))
 
     def reform(self):
         if self.source_part is None or self.quote is None:
@@ -591,6 +627,14 @@ class Trial(QWidget):
         self.plan_note.setText(f"A {a} mm · B {b} mm · {sum(bool(t) for t in self.turns)} rotations · 1 transfert · 0 changement d’outil · {plan.note} · À vérifier")
         self.plan_note.setToolTip("\n".join(f"{letter} · {start:g} mm · "+" + ".join(map(str,sizes)) for letter,(start,sizes) in zip("AB",reversed(self.stations)))+"\nContrôle partiel des arêtes à 0°, 30°, 60°, 90° et au surpliage. Manutention non contrôlée.")
 
+    def bend_caption(self,i,axis,compact=False):
+        if getattr(getattr(self.part,"seq",None),"graph",None):
+            line=f" · Ligne {self.station_index(i)+1}" if getattr(self.part,"layout",None) else ""
+            return f"Pli {i+1}{line} · {axis} · L {self.bend_lengths[i]:.2f} mm".replace(".",",")
+        height=f"{outside_height(self.part,self.order[i]):g}".replace(".",",")
+        if compact:return f"Pli {i+1} · {axis} · {height} mm"
+        return f"Pli {i+1}   ·   {axis}   ·   Cote ext. {height} mm"
+
     def display_piece(self,lines):
         points=getattr(self.part,"points",None)
         self.follow_radius=.5*np.linalg.norm(np.ptp(points,axis=0)) if points is not None else 0.
@@ -602,14 +646,14 @@ class Trial(QWidget):
         for widget in self.piece_controls:
             widget.setVisible(ready)
         self.horns.setVisible(hasattr(self.part,"seq"))
+        self.sync_tips()
         self.horns.setEnabled(hasattr(self.part,"seq") and sum(self.stations[0][1])>=150)
         self.optimize_button.setVisible(ready and not hasattr(self.part,"seq"))
         for i,button in enumerate(self.bends):
             button.setVisible(ready)
             if ready:
-                height=f"{outside_height(self.part,self.order[i]):g}".replace(".",",")
                 button.setIcon(dot(lines[i][0]))
-                button.setText(f"Pli {i+1}   ·   {lines[i][0]}   ·   Cote ext. {height} mm")
+                button.setText(self.bend_caption(i,lines[i][0]))
         self.tool_note()
 
     def install_tray(self,path,part,*,material=None):
@@ -693,7 +737,7 @@ class Trial(QWidget):
     def tool_note(self):
         if self.part is None:
             return
-        if self.opening not in MATRICES or self.die_angle!=78:
+        if self.opening not in MATRICES or self.die_angle!=78 or getattr(getattr(self.part,"seq",None),"graph",None):
             self.note.setStyleSheet("color:#ffcb78")
             self.note.setText("Appui à vérifier")
             for button in self.bends:
@@ -746,6 +790,9 @@ class Trial(QWidget):
             actor.SetScale(1,-1 if flipped else 1,1)
 
     def change_tools(self,opening,ref,angle=None):
+        if self.index>=0 and getattr(self.part,"layout",None) is not None:
+            angle=angle or self.die_angle
+            return self.line_bar.set_tool((ref,angle,DIES_BY_ANGLE[angle][opening],opening))
         angle=self.die_angle if angle is None and opening==self.opening else angle or 78
         lower=(opening,angle)!=(self.opening,self.die_angle)
         upper=ref!=self.punch_ref
@@ -847,7 +894,7 @@ class Trial(QWidget):
 
     def analysis(self):
         self.stop()
-        stations=[sum(self.stations[int(i<2 and len(self.stations)>1)][1]) for i in range(len(self.order))]
+        stations=[sum(self.stations[self.station_index(i)][1]) for i in range(len(self.order))]
         dialog=Analysis(self,self.part,self.order,self.moves,stations)
         dialog.exec()
         dialog.deleteLater()
@@ -859,24 +906,34 @@ class Trial(QWidget):
         duration=(f"{int(minutes)} min " if minutes else "")+f"{seconds:.2f} s"
         self.bend_time.SetInput(" Temps estimé du pli · "+duration.replace(".",",")+" ")
 
-    def show_radii(self):
-        from bend_rule import RATIO
+    def show_radii(self,i=None):
+        from bend_rule import estimated_radius
         t=self.part.thickness
         material=self.quote.material.currentText()
-        estimate=max(self.profile["radius"],round(self.opening*RATIO.get(material,.16),4))
+        estimate=estimated_radius(material,self.opening,self.profile["radius"],t)
+        applied=self.part.inner_radius
         if hasattr(self.part,"seq"):
-            source=(self.part.design.step_mesh or {}).get("radius")
+            raw=self.part.design.step_mesh or {}
+            source=raw.get("radius")
+            if raw.get("graph"):
+                key=self.order[max(0,self.index) if i is None else i]
+                source=raw["graph"][key[1]]["r"]
+                applied=self.part.design.profiles[key[0]].bends[key[1]].inner_radius
         else:
             source=self.source_part.inner_radius if self.signature!=b'demo-5' else None
         def pair(r):
             inner,outer=(f"{value:g}".replace(".",",") for value in (r,r+t))
             return f"R int. {inner} mm · R ext. {outer} mm"
-        label=f"<b style='color:#71e1ed'>Outil estimé · {pair(estimate)}</b>"
-        if source is not None:
-            label+=f"<br>STEP · {pair(source)}"
+        origin="Appliqué"
+        label=f"<b style='color:#71e1ed'>{origin} · {pair(applied)}</b>"
+        if estimate is None:label+="<br>Hypothèse · rayon non étalonné"
+        elif abs(estimate-applied)>1.e-6:label+=f"<br>Estimation · {pair(estimate)}"
+        else:label+=" · estimation inox AMADA" if material=="Inox 316" else " · estimation outil"
+        if source is not None:label+=f"<br>STEP · {pair(source)}"
+        if self.profile["radius"]>applied+1.e-6:label+=" · Nez > Ri"
         self.radius_label.setText(label)
 
-    def prepare_time(self):
+    def prepare_time(self,*,edit_only=False):
         if self.part is None:
             self.radius_label.clear()
             self.flat_readout.setText("Importer un STEP pour commencer")
@@ -893,8 +950,9 @@ class Trial(QWidget):
             source=getattr(self,"tray_material",None)
         if source and source!="À renseigner":
             key+="-"+source.encode().hex()
+        edge=None if getattr(getattr(self.part,"seq",None),"graph",None) else min(outside_height(self.part,k) for k in self.order)
         self.quote=PieceTime(self,key,self.part.thickness,self.part.inner_radius,
-                             max(self.bend_lengths),min(outside_height(self.part,k) for k in self.order),len(self.order),self.opening,self.atelier)
+                             max(self.bend_lengths),edge,len(self.order),self.opening,self.atelier)
         if hasattr(self.part,"seq"):
             d=self.part.design
             # La saisie atelier est prioritaire pour ce STEP et cette nuance.
@@ -908,7 +966,7 @@ class Trial(QWidget):
 
         if hasattr(self,"auto_spring"):
             self.update_bend_time()
-            self.apply_spring()
+            self.apply_spring(edit_only=edit_only)
 
     def show_spring_table(self):
         self.stop()
@@ -919,26 +977,38 @@ class Trial(QWidget):
             "<table cellspacing='9'><tr><th>Matière</th><th>Retour</th><th>Référence</th></tr>"+rows+
             "</table>Hypothèses de comparaison, à confirmer sur éprouvette.")
 
-    def apply_spring(self,*_):
+    def apply_spring(self,*_,edit_only=False):
         if self.part is None:
             return
         auto=self.auto_spring.isChecked()
         degrees,source=SPRING_HIGH.get(self.quote.material.currentText(),SPRING_DEFAULT)
         self.spring.setEnabled(not auto)
+        before=self.spring.value()
         if auto:
             with QSignalBlocker(self.spring):
                 self.spring.setValue(degrees)
         self.spring_note.setText((source if auto else "Manuel")+" · Hypothèse à 90° · Appui et collisions non validés")
-        if hasattr(self,"sections"):
+        if edit_only:
+            if before!=self.spring.value():
+                # La géométrie nominale STEP ne change pas. Vérifier la
+                # nouvelle course de surpliage sur le montage existant.
+                self.spring_changed(manual=True)
+        elif hasattr(self,"sections"):
             self.spring_changed()
 
     def edit_time(self):
         self.stop()
         material=self.quote.material.currentText()
-        self.quote.exec()
+        accepted=self.quote.exec()
+        graph=getattr(getattr(self.part,"seq",None),"graph",None)
+        if graph and accepted and material!=self.quote.material.currentText():
+            # Appliquer immédiatement l'aspect même si le retour élastique
+            # demande ensuite de contrôler une nouvelle course.
+            self.tint_sheet(self.quote.material.currentText())
+            self.canvas.GetRenderWindow().Render()
         if self.quote is not None:
             self.quote.deleteLater()
-        self.prepare_time()
+        self.prepare_time(edit_only=bool(graph))
         if material!=self.quote.material.currentText():
             self.optimize()
 
@@ -1020,6 +1090,89 @@ class Trial(QWidget):
                            feed=i in self.part.feeds)
                 for i in range(len(self.order)-1)]
 
+    def sync_tips(self):
+        graph=getattr(getattr(self.part,"seq",None),"graph",None)
+        self.tip_toggle.setVisible(bool(graph and graph.tapers))
+        self.tip_view.setVisible(bool(graph and graph.tapers))
+        with QSignalBlocker(self.tip_toggle):
+            self.tip_toggle.setChecked(bool(graph and graph.taper_enabled))
+        self.repair_button.setVisible(bool(graph and self.part.design.step_mesh.get("_repair_source")))
+
+    def focus_tip(self):
+        graph=self.part.seq.graph
+        tips={j:(sign,limit,gap) for j,sign,limit,gap,_ in graph.tapers}
+        i=next((k for k in [self.index,*range(len(self.order))] if k>=0 and self.order[k][1] in tips),None)
+        if i is None:return
+        j=self.order[i][1]
+        sign,limit,gap=tips[j]
+        self.follow.setChecked(False)
+        self.parallel.setChecked(True)
+        self.jump_to_angle(i*200+85)
+        ids,x,*_=graph.arcs[j]
+        points=self.pose(i,180-self.targets[i])[0][ids]
+        edge=points[sign*x>limit+gap*.99].mean(0)
+        side=np.sign(edge[0]-points[:,0].mean())
+        target=edge-np.array([side*gap/2,0,0])
+        cam=self.renderer.GetActiveCamera()
+        cam.SetFocalPoint(*target)
+        cam.SetPosition(*(target+np.array([3200*side,-2400,1900])))
+        cam.SetViewUp(0,0,1)
+        cam.SetParallelScale(max(gap*1.6,self.opening))
+        self.renderer.ResetCameraClippingRange()
+        self.canvas.GetRenderWindow().Render()
+
+    def toggle_tip(self,on):
+        graph=self.part.seq.graph
+        if graph.taper_enabled==on:return
+        self.stop()
+        pos=self.slider.value()
+        graph.taper_enabled=on
+        self.moves=self.sheet_transfers()
+        self.index=-1
+        self.spring_changed(manual=True)
+        self.jump_to_angle(pos)
+
+    def repair_copy(self):
+        from step_repair import repair
+        from step_drawing import batch_design
+        self.stop()
+        d=self.part.design
+        name,stamp=d.step_mesh["_repair_source"]
+        source=Path(name)
+        destination,_=QFileDialog.getSaveFileName(self,"Copie STEP · dégager les coins orthogonaux",
+            str(source.with_name(source.stem+" - dégagements.step")),"STEP (*.step *.stp)")
+        if not destination:return
+        out=Path(destination)
+        if out.suffix.lower() not in (".stp",".step"):out=Path(destination+".step")
+        view=None
+        created=False
+        try:
+            if source.stat().st_mtime_ns!=stamp:raise ValueError("Le STEP a changé. Recharge la pièce.")
+            if self.line_bar.dirty:raise ValueError("Contrôle le montage avant la correction.")
+            with self.simulation_progress(self,"Dégagement des coins et nouvelle simulation"):
+                count=repair(source,self.part.seq.graph,out)
+                created=True
+                data=batch_design(out)
+                if not data or len((data.get("step_mesh") or {}).get("graph",[]))!=len(self.part.seq.graph.joints):
+                    raise ValueError("Les plis de la copie ne sont pas tous reconnus.")
+                data["material"]=d.material
+                data["step_mesh"]["_repair_source"]=(str(out),out.stat().st_mtime_ns)
+                view=Trial()
+                view.install_graph(data,requested_v=self.opening)
+                check=view.tool_check
+                if not check or not check.folds:raise ValueError("Contrôle des collisions indisponible.")
+                message=(f"{count} dégagement(s) · montage automatique V{self.opening:g}\n"
+                         f"Alertes entre ailes : {len(check.folds.events)} · plis avec contact outil : {len(check.hits)}\n"
+                         "Seuls les dégagements sont enregistrés. L’évasement reste simulé.")
+            self.repair_views.append(view)
+            view.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            view.destroyed.connect(lambda *_: self.repair_views.remove(view) if view in self.repair_views else None)
+            view.showMaximized()
+            QMessageBox.information(view,"Copie à contrôler",message)
+        except (ValueError,RuntimeError,OSError) as exc:
+            if view:view.close()
+            QMessageBox.warning(self,"Correction",("Copie créée, contrôle incomplet. " if created else "")+str(exc))
+
     def toggle_horns(self):
         self.stop()
         self.remount_tools()
@@ -1041,22 +1194,83 @@ class Trial(QWidget):
                     triangle_mesh(mesh.vert_properties[:,:3],mesh.tri_verts))
         self.sections.remount()
 
+    def install_graph(self,data,*,requested_v=None):
+        """Les pans STEP ne sont pas des côtés du fond rectangulaire de l'éditeur."""
+        from formed_profile import BlankDesign
+        from sheet_press import SheetPress
+        limit=min(180-abs(a) for edge in data["edges"] for _,a in edge)
+        openings={v for angle,table in DIES_BY_ANGLE.items() if angle<=max(30,limit) for v in table}
+        v=min(openings,key=lambda v:(abs(v-8*data["t"]),-v))
+        if requested_v is not None:
+            if requested_v not in openings:raise ValueError("V demandé incompatible ou absent du catalogue")
+            v=requested_v
+        d=BlankDesign(data["base"],data["edges"],data["t"],data["material"],v,step_mesh=data["step_mesh"],trial_k=data.get("trial_k"))
+        part=SheetPress(d,[],data.get("corners",{}))
+        capacity,rows=3050,[]
+        if self.saved_machines:
+            machine=self.atelier["machines"][self.atelier["active"]]
+            capacity,rows=float(machine["length"]),self.atelier["stocks"][machine["stock"]]
+        self._install_press(part,capacity,rows,data.get("rep") or "STEP")
+
+    @contextmanager
+    def simulation_progress(self,owner,message):
+        from PySide6.QtWidgets import QDialog,QProgressBar
+        from PySide6.QtCore import QEventLoop
+        if getattr(self,"load_progress",None) or not owner.isVisible():
+            yield
+            return
+        dialog=QDialog(owner,Qt.WindowType.Dialog|Qt.WindowType.CustomizeWindowHint|Qt.WindowType.WindowTitleHint)
+        dialog.setWindowTitle("Simulation en cours")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumWidth(420)
+        layout=QVBoxLayout(dialog)
+        layout.setContentsMargins(22,18,22,20)
+        layout.setSpacing(12)
+        title=QLabel("Recherche de solution")
+        title.setStyleSheet("font-size:16px;font-weight:bold")
+        detail=QLabel(message)
+        bar=QProgressBar()
+        bar.setRange(0,100)
+        for widget in (title,detail,bar):layout.addWidget(widget)
+        def progress(text,value):
+            detail.setText(text)
+            bar.setValue(max(bar.value(),value))
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        self.load_progress=progress
+        try:
+            dialog.show()
+            progress(message,1)
+            yield
+            progress("Calcul terminé",100)
+        finally:
+            self.load_progress=None
+            dialog.hide()
+            dialog.deleteLater()
+
     def install_sheet(self,editor,*,combine=True):
         from sheet_press import SheetPress
+        part=SheetPress(editor.design,editor.cuts,editor.corners)
+        machine=editor.machine.currentIndex()
+        self._install_press(part,float(editor.machine.currentData()),editor.inventory[machine],
+                            editor.rep.text().strip() or "Tôle",editor=editor,combine=combine)
+
+    def _install_press(self,part,capacity,rows,name,*,editor=None,combine=True):
         from tool_angles import common_tools,SPRING_HIGH,SPRING_DEFAULT
         from hashlib import sha256
-        part=SheetPress(editor.design,editor.cuts,editor.corners)
         d=part.design
         delta=SPRING_HIGH.get(d.material,SPRING_DEFAULT)[0]
-        machine=editor.machine.currentIndex()
-        rows=editor.inventory[machine]
-        pair=common_tools(d,rows,delta,references=True)
-        punch,angle,die=pair or (self.punch_ref,78,"hors catalogue")
-        if combine and pair:part.pair_tabs(float(editor.machine.currentData()),rows,punch,die)
-        note=common_tools(d,rows,delta)[0]
         lengths=[float(np.linalg.norm(b-a)) for _,a,b in part.lines]
+        if part.seq.graph:
+            d.max_bend_length=max(lengths)
+            part.station_stock=(rows,capacity)
+        pair=common_tools(d,rows,delta,references=True)
+        if part.seq.graph and not pair:
+            raise ValueError(f"Aucun couple poinçon et matrice référencé pour V{d.v:g} et R{d.r:g}.")
+        punch,angle,die=pair or (self.punch_ref,78,"hors catalogue")
+        if combine and pair and part.pair_tabs(capacity,rows,punch,die):
+            lengths=[float(np.linalg.norm(b-a)) for _,a,b in part.lines]
+        note=common_tools(d,rows,delta)[0]
         from planning import sheet_line
-        capacity=float(editor.machine.currentData())
         span=int(np.ceil(max(lengths)))
         group=sheet_line(span,capacity,rows,punch,die) if pair else ()
         segmented=bool(group)
@@ -1075,7 +1289,8 @@ class Trial(QWidget):
         with QSignalBlocker(self.punch):
             self.punch.setCurrentIndex(self.punch.findData(punch))
         self.sync_die()
-        if machine:self.atelier["active"]=machine-1
+        if editor is not None and editor.machine.currentIndex():
+            self.atelier["active"]=editor.machine.currentIndex()-1
         self.moves=self.sheet_transfers()
         self.turns=[np.degrees(m.angle) for m in self.moves]
         self.high_stops.clear()
@@ -1086,7 +1301,7 @@ class Trial(QWidget):
         self.slider.set_lines(part.lines)
         self.display_piece(part.lines)
         self.show_machine()
-        self.piece_name=editor.rep.text().strip() or "Tôle"
+        self.piece_name=name
         self.signature=sha256(part.points.tobytes()+repr(d.edges).encode()).digest()
         self.setWindowTitle(window_title(f"{self.piece_name} · V{d.v:g}"))
         self.radius_note=d.note
@@ -1110,7 +1325,11 @@ class Trial(QWidget):
             note=common_tools(selected,rows,delta)[0]
             note+=f" · {self.tool_check.attempts} essai(s) · Recherche non exhaustive"
             if self.tool_check.failed:note+=" · Essais incomplets"
-        if self.tool_check and self.horns.isEnabled():
+        # Conserver le premier cycle diagnostiqué si la matrice bloque déjà
+        # le pli. Les bigornes ne modifient que l'extrémité du poinçon.
+        die_blocked=part.seq.graph and self.tool_check and any(
+            "matrice" in tools and 20<=pos%200<=75 for pos,tools in self.tool_check.hits.values())
+        if self.tool_check and self.horns.isEnabled() and not die_blocked:
             cleared=self.tool_check.cleared_by_horns(self)
             if cleared:
                 previous=self.tool_check
@@ -1118,7 +1337,8 @@ class Trial(QWidget):
                 self.remount_tools()
                 self.index=-1
                 self.spring_changed(previous=previous)
-        if pair and self.tool_check and not self.horns.isChecked():
+        layout=getattr(self.part,"layout",None)
+        if pair and self.tool_check and not self.horns.isChecked() and not die_blocked and layout is None:
             from planning import shorter_lines
             from sheet_collision import ToolCheck
             previous=self.tool_check
@@ -1152,14 +1372,22 @@ class Trial(QWidget):
         else:
             mode="Segments disponibles"
         detail=" + ".join(map(str,sizes))+" mm"
-        self.plan_note.setText(f"{mode} · {span:g} mm · Faisabilité indicative\n"+(detail+"\n" if len(sizes)>1 else "")+note)
-        self.plan_note.setToolTip(detail)
+        if layout is not None:
+            self.show_layout(layout)
+        else:
+            self.plan_note.setText(f"{mode} · {span:g} mm · Faisabilité indicative\n"+(detail+"\n" if len(sizes)>1 else "")+note)
+            self.plan_note.setToolTip(detail)
         self.render(0)
         self.reset_view()
         if self.editor is not None and self.editor is not editor:
             self.editor.dispose_views()
             self.editor.deleteLater()
         self.editor=editor
+        if editor is None:
+            self.sim_design=d
+            self.simulated_mesh=()
+            self.resume_button.hide()
+            return
         self.sim_design=editor.design
         from croquage_review import remember
         remember(editor,self.part)
@@ -1176,33 +1404,44 @@ class Trial(QWidget):
 
     def open_step(self,path,*,material=None):
         try:
-            self.load_part(path,material=material)
+            with self.simulation_progress(self,"Lecture du fichier STEP"):
+                self.load_part(path,material=material)
         except (OSError,ValueError,RuntimeError) as error:
             QMessageBox.warning(self,"Import STEP",str(error))
 
     def load_part(self,path,*,material=None):
-        from step_import import step_faces,identify_bends,triangulate
+        from step_import import step_faces,identify_bends,triangulate,radius_pairs,has_oblique
         from app import Simulator
         self.stop()
         self.import_dir=path.parent
         geometry=step_faces(path)
+        if getattr(self,"load_progress",None):
+            self.load_progress("Reconnaissance des faces et des plis",3)
+        pairs=radius_pairs(geometry[1],all_angles=True)
+        angled=has_oblique(pairs)
         try:
+            if angled:raise ValueError("Profil à angles variables")
             identify_bends(geometry[1])
         except ValueError:
-            try:
-                tray=M01.from_step(*geometry)
-                self.install_tray(path,tray,material=material)
-            except ValueError:
-                pass
-            else:
-                return self
+            if not angled:
+                try:
+                    tray=M01.from_step(*geometry)
+                    self.install_tray(path,tray,material=material)
+                except ValueError:
+                    pass
+                else:
+                    return self
             from step_drawing import batch_design
             from new_sheet import NewSheet
             try:
                 from step_wing import identify
-                data=identify(geometry) or batch_design(path,geometry=geometry)
-                if data is None:raise ValueError("Aucun pli à 90° reconnu.")
+                data=(not angled and identify(geometry)) or batch_design(path,geometry=geometry)
+                if data is None:raise ValueError("Aucun pli cylindrique reconnu.")
                 if material is not None:data["material"]=material
+                if (data.get("step_mesh") or {}).get("graph"):
+                    data["step_mesh"]["_repair_source"]=(str(path.resolve()),path.stat().st_mtime_ns)
+                    self.install_graph(data)
+                    return self
                 data["v"]=8*data["t"]
                 editor=NewSheet(self)
                 editor.load_design(path,strict=True,import_data=data)
@@ -1223,10 +1462,9 @@ class Trial(QWidget):
             if diagnostic:
                 child.show_development(*diagnostic)
             else:
-                from step_import import radius_pairs
-                count=len(radius_pairs(geometry[1]))
+                count=len(pairs)
                 if "pliage en lot" in reason:
-                    reason=f"{count} pli(s) à 90° détecté(s). L’import ne sait pas relier ces faces."
+                    reason=f"{count} pli(s) détecté(s). L’import ne sait pas relier ces faces."
                 child.layout().itemAt(0).widget().setText("Aperçu 3D · Développé non calculé · Faisabilité indéterminée")
             notice=QLabel("Simulation indisponible · "+reason if not diagnostic else child.diagnosis)
             notice.setWordWrap(True)
@@ -1238,6 +1476,10 @@ class Trial(QWidget):
             try:
                 data=u_design(path,geometry)
                 if material is not None:data["material"]=material
+                if data["step_mesh"].get("graph"):
+                    data["step_mesh"]["_repair_source"]=(str(path.resolve()),path.stat().st_mtime_ns)
+                    self.install_graph(data)
+                    return self
                 editor=NewSheet(self)
                 editor.load_design(path,strict=True,import_data=data)
             except (ValueError,RuntimeError):
@@ -1284,7 +1526,9 @@ class Trial(QWidget):
         return group
 
     def pose(self,i,a):
-        points,tip=self.part.press(self.order[:i],self.order[i],a,self.opening)
+        tools=getattr(getattr(self.part,"layout",None),"tools",None)
+        opening=tools[self.station_index(i)][3] if tools else self.opening
+        points,tip=self.part.press(self.order[:i],self.order[i],a,opening)
         points[:,:2]*=-1
         points[:,0]+=self.station_center(i)
         return points,tip
@@ -1395,6 +1639,22 @@ class Trial(QWidget):
         self.canvas.GetRenderWindow().Render()
 
     def locate(self,i):
+        if getattr(getattr(self.part,"seq",None),"graph",None):
+            from step_gauges import supports
+            flat,_=self.pose(i,0)
+            center=self.station_center(i)
+            from tool_angles import die_section
+            tools=getattr(getattr(self.part,"layout",None),"tools",None)
+            half=die_section(tools[self.station_index(i)][3],tools[self.station_index(i)][1])[1] if tools else self.die_shape()[1]
+            stops=supports(flat,self.part.tri,center,self.bend_lengths[i],half)
+            unavailable=self.__dict__.setdefault("_gauge_unavailable",set())
+            if stops is not None:
+                unavailable.discard(i)
+                return stops
+            unavailable.add(i)
+            x=np.clip(center,-1400,1400)
+            y=min(-100.,flat[:,1].min()-65.)
+            return [(x-50,y,-1.5),(x+50,y,-1.5)]
         # Intersection des triangles avec les deux plans des doigts à la mise en butée.
         flat,_=self.part.press(self.order[:i],self.order[i],0,self.opening)
         flat[:,:2]*=-1
@@ -1429,6 +1689,7 @@ class Trial(QWidget):
 
     def show_flat_bend(self,i):
         part=self.part
+        if self.quote is not None:self.show_radii(i)
         key=self.order[i]
         if hasattr(part,"seq"):
             side,n=key
@@ -1442,25 +1703,33 @@ class Trial(QWidget):
             arc=np.pi/2*(part.inner_radius+part.flat_k*part.thickness)
             loss=2*(part.inner_radius+part.thickness)-arc
             source="estimation"
-        axis,start,_=lines[i]
-        dim=1 if axis=="X" else 0
-        low,high=("gauche","droite") if dim==0 else ("bas","haut")
-        left=start[dim]-points[:,dim].min()
-        right=points[:,dim].max()-start[dim]
+        axis,start,end=lines[i]
+        if getattr(getattr(part,"seq",None),"graph",None):
+            normal=np.array([start[1]-end[1],end[0]-start[0]])
+            signed=(points[:,:2]-start)@(normal/np.linalg.norm(normal))
+            distances=f"Encombrement ⟂ axe {(-signed.min()):.2f} / {signed.max():.2f} mm"
+        else:
+            dim=1 if axis=="X" else 0
+            low,high=("gauche","droite") if dim==0 else ("bas","haut")
+            left=start[dim]-points[:,dim].min()
+            right=points[:,dim].max()-start[dim]
+            distances=f"Axe → {low} {left:.2f} mm / {high} {right:.2f} mm"
         self.active_title.setText(f"Pli actif · {i+1}")
         self.flat_readout.setText((
-            f"{self.targets[i]:g}°   ·   Axe → {low} {left:.2f} mm / {high} {right:.2f} mm"
+            f"{self.targets[i]:g}°   ·   {distances}"
             f"   ·   Développé du pli {arc:.3f} mm").replace(".",","))
         self.flat_detail.setText((
             f"Pli {i+1} · Arc sur fibre neutre {arc:.3f} mm · Déduction {loss:.3f} mm · {source}").replace(".",","))
 
     def position_gauges(self,i,t):
+        graph=getattr(getattr(self.part,"seq",None),"graph",None)
         if i!=self.index:
             self.show_flat_bend(i)
             self.stops=np.array(self.locate(i))
             self.level.setChecked(i in self.high_stops)
-            self.level.setEnabled(self.order[i] not in (0,2))
+            self.level.setEnabled(not graph and self.order[i] not in (0,2))
             self.level.setToolTip("Le nez inférieur de 50 mm empiéterait sur la matrice" if self.order[i] in (0,2) else "Réglage par pli, géométrie indicative")
+            if graph:self.level.setToolTip("Recherche sur les nez inférieurs uniquement")
             self.next_stops=np.array(self.locate(min(i+1,len(self.order)-1)))
         retreat=65*max(0,min(1,(t-20)/6))
         transfer=i<len(self.order)-1 and t>90
@@ -1473,7 +1742,8 @@ class Trial(QWidget):
         for group,(x,y,z) in zip(self.fingers,targets):
             for actor in group:
                 actor.SetPosition(x,y-retreat,z)
-        self.rail.SetPosition(0,targets[0,1]-retreat,z)
+        rail_y=targets[:,1].max()-min(np.ptp(targets[:,1])/2,32.) if graph else targets[0,1]
+        self.rail.SetPosition(0,rail_y-retreat,z)
         state="Transfert" if transfer else "En appui" if not retreat else "Retrait" if retreat<65 else "Dégagées"
         if i in self.high_stops:
             y-=50
@@ -1482,6 +1752,15 @@ class Trial(QWidget):
         if transfer:
             self.gauge.setText(f"Transfert vers pli {i+2}")
             self.gauge_detail.setText(f"Butées · Z1 {targets[0,0]:.0f} mm · Z2 {targets[1,0]:.0f} mm · Origine au milieu de la ligne")
+            return
+        if graph:
+            if i in self._gauge_unavailable:
+                self.gauge.setText("Butées retirées · Double appui introuvable")
+                self.gauge_detail.setText("Vérifier la prise de cote sur ce pli.")
+                return
+            if t<20 and self.tool_check and self.tool_check.paths.get((i,False)):state="Approche"
+            self.gauge.setText(f"Butées · {state} · Y des nez {-targets[0,1]:.2f} / {-targets[1,1]:.2f} mm".replace(".",","))
+            self.gauge_detail.setText(f"Réglage X des doigts {targets[0,0]:.1f} / {targets[1,0]:.1f} mm · Appui indicatif".replace(".",","))
             return
         self.gauge.setText(f"Butées · {state}   ·   Axe au bord {abs(y):.2f} mm{warning}".replace(".",","))
         self.gauge_detail.setText(f"Butées · Contact Z {z:.1f} mm · Entraxe {self.stops[1][0]-self.stops[0][0]:.0f} mm".replace(".",","))
@@ -1500,6 +1779,14 @@ class Trial(QWidget):
         return f"{minutes:02}:{cs//100:02},{cs%100:02}"
 
     def spring_changed(self,*_,previous=None,precomputed=None,manual=False):
+        if hasattr(self,"line_bar") and self.line_bar.part is self.part and self.line_bar.original is not None:
+            manual=True
+        if hasattr(self.part,"seq") and precomputed is None:
+            with self.simulation_progress(self,"Préparation de l’outillage"):
+                return self._check_spring(previous,precomputed,manual)
+        return self._check_spring(previous,precomputed,manual)
+
+    def _check_spring(self,previous,precomputed,manual):
         self.stop()
         self.check_warning.hide()
         self.tool_check=None
@@ -1516,7 +1803,7 @@ class Trial(QWidget):
                     self.tool_check=precomputed
                 elif manual:
                     self.tool_check=ToolCheck(self)
-                    self.tool_check.scan(self)
+                    self.tool_check.scan(self,progress=progress)
                 elif previous is not None:
                     self.tool_check=ToolCheck(self)
                     self.tool_check.scan(self,previous,progress)
@@ -1524,17 +1811,24 @@ class Trial(QWidget):
                     from croquage_review import automatic
                     self.tool_check=automatic(self,progress,getattr(self,"search_stock",None))
                     ref,angle,die,sizes=self.tool_check.mount
-                    if (ref,angle,die,sizes)!=(self.punch_ref,self.die_angle,self.die_ref,self.stations[0][1]):
+                    layout=getattr(self.part,"layout",None)
+                    stations=layout.stations if layout is not None else [(-sum(sizes)/2,sizes)]
+                    if layout is not None and len(stations)>1:
+                        with QSignalBlocker(self.horns):self.horns.setChecked(False)
+                        self.horns.setEnabled(False)
+                    if (ref,angle,die,stations)!=(self.punch_ref,self.die_angle,self.die_ref,self.stations):
                         self.punch_ref,self.die_angle,self.die_ref=ref,angle,die
                         self.profile=self.profiles[ref]
                         self.show_radii()
-                        self.stations=[(-sum(sizes)/2,sizes)]
+                        self.stations=stations
                         with QSignalBlocker(self.punch):
                             self.punch.setCurrentIndex(self.punch.findData(ref))
                         self.sync_die()
                         self.remount_tools()
                         self.show_machine()
+                    if layout is not None:self.show_layout(layout)
                     self.part.design.mounted=(ref,angle,die)
+                if progress:progress("Préparation de la lecture",98)
                 if self.editor is not None and self.editor.design is getattr(self,"sim_design",None) and not progress:
                     remember(self.editor,self.part)
             except (ValueError,RuntimeError):
@@ -1563,9 +1857,9 @@ class Trial(QWidget):
                 self.count.setText(label)
             for i,button in enumerate(self.bends):
                 button.setStyleSheet("padding:4px")
-                height=f"{outside_height(self.part,self.order[i]):g}".replace(".",",")
-                button.setText(f"Pli {i+1}   ·   {self.part.lines[i][0]}   ·   Cote ext. {height} mm")
+                button.setText(self.bend_caption(i,self.part.lines[i][0]))
                 if self.part.seq.paired:
+                    height=f"{outside_height(self.part,self.order[i]):g}".replace(".",",")
                     button.setText("Passe 1 · Deux pattes ensemble" if i==0 else f"Passe {i+1} · Aile {height} mm")
                 button.setToolTip("")
                 if i in changes:
@@ -1579,7 +1873,9 @@ class Trial(QWidget):
                     button.setText(button.text()+" · Poinçon inversé")
                 if self.tool_check and (i in self.tool_check.hits or i in self.tool_check.folds.events):self.mark_contact(i)
 
+        self.line_bar.dirty=bool(getattr(self.part,"layout",None) and self.tool_check is None)
         self.render(self.render_position if manual else self.slider.value())
+        self.line_bar.sync(self.index)
 
     def mark_contact(self,i):
         button=self.bends[i]
@@ -1603,7 +1899,7 @@ class Trial(QWidget):
         inspect.setFixedWidth(inspect.sizeHint().width()+14)
         button.align_badge()
         button.setStyleSheet(f"border-left:4px solid {bg};padding:2px {inspect.width()+6}px 2px 4px")
-        button.setText(f"Pli {i+1} · {self.part.lines[i][0]} · {outside_height(self.part,self.order[i]):g} mm".replace(".",","))
+        button.setText(self.bend_caption(i,self.part.lines[i][0],compact=True))
         inspect.setToolTip("Voir le contact · "+" et ".join(hits)+" · "+note)
         inspect.show()
 
@@ -1622,7 +1918,8 @@ class Trial(QWidget):
         self.contact_color=(1.,.51,.02) if over else (1.,.035,.02)
         self.contact.GetProperty().SetColor(*self.contact_color)
         ids=np.unique([(a,b) for a,b,_,_ in hits])
-        colors=np.full((len(self.part.tri),3),255,dtype=np.uint8)
+        colors=np.empty((len(self.part.tri),3),dtype=np.uint8)
+        colors[:]=np.array(self.sheet.GetProperty().GetColor())*255
         colors[ids]=np.array(self.contact_color)*255
         self.mesh.GetCellData().SetScalars(numpy_to_vtk(colors,deep=True))
         _,_,p,q=max(hits,key=lambda h:sum((x-y)**2 for x,y in zip(h[2],h[3])))
@@ -1676,22 +1973,33 @@ class Trial(QWidget):
             t=pos-i*200
             stage+=" · Approche" if t<20 else " · Remontée" if 75<t<90 else ""
         self.status.setText(f"Collision · {stage} · "+" et ".join(overlaps))
-        for name,actor in (("poinçon",self.upper[0]),("matrice",self.lower[0])):
-            if name in overlaps:
-                self.red_tools[actor]=actor.GetProperty().GetColor()
-                actor.GetProperty().SetColor(*self.contact_color)
-                actor.GetProperty().SetOpacity(.48)
+        components={name:solid.decompose() for name,solid in overlaps.items()}
+        fixed={"porte-poinçon":self.upper[-2],"tablier supérieur":self.upper[-1],
+               "tablier inférieur":self.lower_beam}
+        touched={fixed[name] for name in components if name in fixed}
+        for name,pieces in components.items():
+            if name not in ("poinçon","queue du poinçon","matrice"):continue
+            for piece in pieces:
+                box=piece.bounding_box()
+                for n,((left,right),_,_) in enumerate(self.segments):
+                    if left<box[3] and right>box[0]:
+                        touched.add(self.lower[2*n] if name=="matrice" else self.upper[3*n+int(name=="queue du poinçon")])
+        for actor in touched:
+            self.red_tools[actor]=actor.GetProperty().GetColor()
+            actor.GetProperty().SetColor(*self.contact_color)
+            actor.GetProperty().SetOpacity(.48)
         note=self.tool_check.notes.get(i,"") if pos-200*i<=90 else ""
         if note and not note.startswith(("Approche","Remontée")):self.status.setText(self.status.text()+" · "+note)
         # Viser une intersection réelle même si les deux extrémités sont touchées.
-        largest=max((piece for solid in overlaps.values() for piece in solid.decompose()),
+        largest=max((piece for pieces in components.values() for piece in pieces),
                     key=lambda piece:piece.volume())
         self.contact_center=np.mean(np.array(largest.bounding_box()).reshape(2,3),axis=0)
         meshes=[x.to_mesh64() for x in overlaps.values()]
         ids=np.concatenate([np.asarray(mesh.face_id,dtype=np.int64) for mesh in meshes])-(1<<28)
         ids=ids[(ids>=0)&(ids<len(self.part.tri))]
         if len(ids):
-            colors=np.full((len(self.part.tri),3),255,dtype=np.uint8)
+            colors=np.empty((len(self.part.tri),3),dtype=np.uint8)
+            colors[:]=np.array(self.sheet.GetProperty().GetColor())*255
             colors[ids]=np.array(self.contact_color)*255
             self.mesh.GetCellData().SetScalars(numpy_to_vtk(colors,deep=True))
         if local:
@@ -1761,17 +2069,31 @@ class Trial(QWidget):
         except (ValueError,RuntimeError):
             self.edge_result.setText("Contrôle du relief indisponible.")
 
+    def tint_sheet(self,material):
+        sheet_finish.tint(self.sheet,material)
+        self.finish_material=material
+        scalars=self.mesh.GetCellData().GetScalars()
+        if scalars is not None:
+            from vtkmodules.util.numpy_support import vtk_to_numpy
+            colors=vtk_to_numpy(scalars)
+            # Les seuls triangles rouges ou orange marquent un contact.
+            colors[colors[:,0]<=colors[:,2]]=np.array(self.sheet.GetProperty().GetColor())*255
+            scalars.Modified()
+
     def finish_sheet(self,points,i,a):
         material=self.quote.material.currentText()
-        key=(self.part,tuple(self.order),material)
+        key=(self.part,tuple(self.order))
         if self.finish_key!=key:
             flat,_,lines=flat_data(self.part,self.order,self.part.flat_k)
             sheet_finish.bind(self.mesh,self.sheet,flat,material)
+            self.finish_material=material
             self.relief=EdgeRelief(self.part,self.order,flat,lines)
             self.finish_key=key
             self.relief_enabled.setEnabled(bool(self.relief.ids.size))
             self.edge_test.setEnabled(bool(self.relief.ids.size))
             self.edge_test.setToolTip("Pause et essais indicatifs sur les chants suffisamment maillés. Les autres restent nominaux.")
+        elif material!=self.finish_material:
+            self.tint_sheet(material)
         self.edge_result.clear()
         self.nominal=points
         return self.relief.deform(points,i,a) if self.relief_enabled.isChecked() else points
@@ -1798,6 +2120,7 @@ class Trial(QWidget):
             self.playhead+=(pos-n)*(self.timeline[n+1]-self.timeline[n])
         self.counter.setText(f"{self.timestamp(self.playhead)} / {self.timestamp(self.timeline[-1])}")
         i=min(len(self.order)-1,int(pos//200))
+        if i!=self.index:self.line_bar.active_tool(i)
         t=pos-i*200
         k=self.order[i]
         # Hypothèse de surpliage compensé. Retour au STEP avant chaque transfert.
@@ -1819,7 +2142,9 @@ class Trial(QWidget):
 
         for actor in self.upper:
             actor.SetPosition(0,0,tip)
-        self.status.setText(f"Pli {i+1}/{len(self.order)}   ·   {a:.1f}°   ·   Poste {sum(self.stations[int(i<2 and len(self.stations)>1)][1])} mm")
+        station=self.station_index(i)
+        label=f"Poste {station+1} · " if getattr(self.part,"layout",None) is not None else "Poste "
+        self.status.setText(f"Pli {i+1}/{len(self.order)}   ·   {a:.1f}°   ·   {label}{sum(self.stations[station][1]):g} mm")
         if delta:
             phase="Réouverture" if 75<t<84 else "Relâché" if t>=84 else "Sous charge" if t>=70 else "Approche" if t<=20 else "Pliage"
             self.status.setText(f"Pli {i+1} · {phase} · Int. {self.inside_angle:.1f}°".replace(".",","))
@@ -1835,6 +2160,7 @@ class Trial(QWidget):
         if i==self.index:self.sections.refresh()
         if i!=self.index:
             self.index=i
+            self.line_bar.sync(i)
             self.sections.select()
             for n,button in enumerate(self.bends):
                 button.setChecked(n==i)
@@ -1888,6 +2214,7 @@ class Trial(QWidget):
             return
         if self.timer.isActive():
             return self.stop()
+        if self.line_bar.dirty and not self.line_bar.review():return
         if self.slider.value()==self.slider.maximum():
             self.slider.setValue(0)
         self.elapsed=self.playhead
@@ -1907,6 +2234,7 @@ class Trial(QWidget):
 
     def closeEvent(self,event):
         self.stop()
+        self.tool_check=None
         if self.editor is not None:self.editor.dispose_views()
         self.fps_timer.stop()
         self.canvas.Finalize()

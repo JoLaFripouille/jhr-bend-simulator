@@ -57,6 +57,7 @@ class Slice(QWidget):
         self.plane=vtkPlane()
         self.plane.SetNormal(1,0,0)
         self.items=[]
+        self.paths={}
         self.gauges=[(group[0],finger_projection(group)) for group in trial.fingers]
         for actor in trial.renderer.GetActors():
             if actor.GetTexture():
@@ -86,12 +87,24 @@ class Slice(QWidget):
             else:
                 strip.SetInputConnection(clean.GetOutputPort())
             strip.JoinContiguousSegmentsOn()
-            color=QColor.fromRgbF(*actor.GetProperty().GetColor())
             if actor is trial.sheet:
                 self.sheet_cut=strip
-            self.items.append((actor,transform,strip,color))
+            self.items.append((actor,transform,strip))
         self.items.sort(key=lambda item:item[0] is getattr(trial,"contact",None))
         self.x=0
+
+    def station_tools(self):
+        """Le plan de coupe peut traverser un autre poste que le pli actif."""
+        layout=getattr(self.trial.part,"layout",None)
+        tools=getattr(layout,"tools",None)
+        if tools:
+            for (start,sizes),pair in zip(layout.stations,tools):
+                if start<=self.x<start+sum(sizes):
+                    return pair
+
+    def opening(self):
+        tools=self.station_tools()
+        return tools[3] if tools else self.trial.opening
 
     def nearest_gauge(self):
         i=min(range(len(self.gauges)),key=lambda n:abs(self.gauges[n][0].GetPosition()[0]-self.x))
@@ -129,7 +142,7 @@ class Slice(QWidget):
             return
         # Réserver dès l'approche la place du retrait pour garder une vue stable.
         left=trial.stops[:,1].min()-65-86
-        right=max(90,trial.opening*3)
+        right=max(90,self.opening()*3)
         scale=min(.93*self.width()/(right-left),self.height()/240)
         self.zoom=scale*650/min(self.height(),self.width()*1.23)
         self.pan=QPointF(-.5*(left+right)*scale,0)
@@ -163,17 +176,33 @@ class Slice(QWidget):
         i,t,_=getattr(trial,"phase",(-1,0,0))
         self.reference=None
         if i>=0 and t<=90 and trial.inside_angle<=trial.target_inside+1e-6:
-            lo,hi=trial.sections.spans[int(i>=2)]
-            if lo<=self.x<=hi:
-                self.reference=(trial.target_inside,trial.inside_angle,trial.opening,trial.part.thickness)
+            lo,hi=trial.sections.active_span(i)
+            if lo<=self.x<=hi and output.GetNumberOfPoints():
+                self.reference=(trial.target_inside,trial.inside_angle,self.opening(),trial.part.thickness)
         warning=None
         if i>=0 and trial.order[i] in (0,2) and 20<t<=90 and trial.sections.spans[1][0]<=self.x<=trial.sections.spans[1][1] and output.GetNumberOfPoints():
             # Sur les deux retours de M01, le bord libre est côté Y négatif.
             yz=vtk_to_numpy(output.GetPoints().GetData())[:,1:]
             y,z=yz[yz[:,0].argmin()]
-            if -trial.opening/2<y<0 and z<-.001:
+            if -self.opening()/2<y<0 and z<-.001:
                 warning=(i+1,y,z)
         self.alert=warning
+
+    def contour(self,strip):
+        strip.Update()
+        out=strip.GetOutput()
+        stamp=out.GetMTime()
+        cached=self.paths.get(strip)
+        if cached is not None and cached[0]==stamp:
+            return cached[1]
+        path=QPainterPath()
+        for n in range(out.GetNumberOfCells()):
+            pts=out.GetCell(n).GetPoints()
+            path.moveTo(*pts.GetPoint(0)[1:])
+            for j in range(1,pts.GetNumberOfPoints()):
+                path.lineTo(*pts.GetPoint(j)[1:])
+        self.paths[strip]=(stamp,path)
+        return path
 
     def paintEvent(self,event):
         if self.follow.isChecked():
@@ -189,28 +218,21 @@ class Slice(QWidget):
         p.drawLine(-4000,0,4000,0)
         if not self.alert:
             self.paint_gauge(p)
-        for actor,tr,strip,color in self.items:
+        for actor,tr,strip in self.items:
             if not actor.GetVisibility():continue
             bounds=actor.GetBounds()
             if not bounds[0]<=self.x<=bounds[1]:
                 continue
             if actor.GetMatrix().GetMTime()>tr.GetMTime():
                 tr.SetMatrix(actor.GetMatrix())
-            strip.Update()
-            out=strip.GetOutput()
-            path=QPainterPath()
-            for n in range(out.GetNumberOfCells()):
-                pts=out.GetCell(n).GetPoints()
-                path.moveTo(*pts.GetPoint(0)[1:])
-                for j in range(1,pts.GetNumberOfPoints()):
-                    path.lineTo(*pts.GetPoint(j)[1:])
+            path=self.contour(strip)
             if actor in self.trial.upper:
                 if actor.GetScale()[1]<0:
                     from PySide6.QtGui import QTransform
                     path=QTransform.fromScale(-1.,1.).map(path)
-                path.translate(0,actor.GetPosition()[2])
-            if actor in self.trial.red_tools or actor is self.trial.contact:
-                color=QColor.fromRgbF(*actor.GetProperty().GetColor())
+                path=path.translated(0,actor.GetPosition()[2])
+            # La matière et les alertes changent indépendamment de la coupe.
+            color=QColor.fromRgbF(*actor.GetProperty().GetColor())
             p.fillPath(path,color)
             p.setPen(QPen(color.lighter(140),0))
             p.drawPath(path)
@@ -429,12 +451,37 @@ class Sections(QWidget):
         needed=sum(self.controls.itemAt(i).minimumSize().width() for i in range(3))
         self.controls.setDirection(direction.LeftToRight if self.width()>=needed+2*self.controls.spacing()+20 else direction.TopToBottom)
 
+    def active_span(self,i):
+        if getattr(self.trial.part,"layout",None) is not None:
+            return self.spans[self.trial.station_index(max(i,0))]
+        return self.spans[int(i>=2)]
+
     def remount(self):
-        self.spans=[(x,x+sum(group)) for x,group in reversed(self.trial.stations)]
+        layout=getattr(self.trial.part,"layout",None)
+        stations=self.trial.stations if layout is not None else reversed(self.trial.stations)
+        self.spans=[(x,x+sum(group)) for x,group in stations]
         if len(self.spans)==1:self.spans*=2
+        # Garder les coupes personnelles en place et ajuster uniquement les
+        # repères automatiques des postes supplémentaires.
+        extra=[f"P{i+1}" for i in range(2,len(self.spans))]
+        with QSignalBlocker(self.mode):
+            for idx in reversed(range(len(self.names))):
+                name=self.names[idx]
+                if name.startswith("P") and name[1:].isdigit() and name not in extra:
+                    self.r.RemoveViewProp(self.markers.pop(idx))
+                    self.saved.pop(idx)
+                    self.names.pop(idx)
+                    self.mode.removeItem(idx+1)
+            for name in extra:
+                if name not in self.names:
+                    self.names.append(name)
+                    self.markers.append(self.new_marker(name))
+                    self.saved.append(0.)
+                    self.mode.addItem(name)
+        self.limits=dict(zip(["A","B",*extra],self.spans))
         for idx,name in enumerate(self.names):
-            if name in ("A","B"):
-                lo,hi=self.spans[int(name=="B")]
+            if name in self.limits:
+                lo,hi=self.limits[name]
                 self.saved[idx]=(lo+hi)/2
                 self.mode.setItemText(idx+1,f"{name}   ·   {hi-lo:g} mm")
         old=self.slice
@@ -451,8 +498,14 @@ class Sections(QWidget):
     def select(self,*_):
         self.group=self.mode.currentIndex()-1
         if self.group<0 and self.saved:
-            lo,hi=self.spans[int(self.trial.index>=2)]
+            lo,hi=self.active_span(self.trial.index)
             self.group=next((i for i,x in enumerate(self.saved) if lo<=x<=hi),0)
+            if getattr(self.trial.part,"layout",None) is not None:
+                # Suivre le centre effectif du pli, parfois décalé dans le poste.
+                idx=next((k for k,name in enumerate(self.names) if self.limits.get(name)==(lo,hi)),None)
+                if idx is not None:
+                    self.group=idx
+                    self.saved[idx]=self.trial.station_center(max(self.trial.index,0))
         for widget in (self.remove,self.place,self.x,self.mode):
             widget.setEnabled(bool(self.saved))
         if not self.saved:
@@ -463,8 +516,7 @@ class Sections(QWidget):
         for i,marker in enumerate(self.markers):
             marker.GetTextProperty().SetColor(*((.35,.91,1) if i==self.group else (.85,.86,.89)))
         label=self.names[self.group]
-        self.title.setText('Coupe '+label)
-        limits={"A":self.spans[0],"B":self.spans[1]}
+        limits=getattr(self,"limits",{"A":self.spans[0],"B":self.spans[1]})
         with QSignalBlocker(self.x):
             self.x.setRange(*limits.get(label,(-1500,1500)))
             self.x.setValue(self.saved[self.group])
@@ -472,12 +524,21 @@ class Sections(QWidget):
 
     def move_plane(self,x):
         self.saved[self.group]=x
-        if self.names[self.group] not in ("A","B") and not self.place.isChecked():
+        if self.names[self.group] not in getattr(self,"limits",("A","B")) and not self.place.isChecked():
             self.mode.setItemText(self.group+1,f"{self.names[self.group]}   ·   {x:g} mm")
         self.plane.SetPosition(x,0,0)
         # Éviter la double section sur les jonctions entre deux segments.
         self.slice.x=x+(-.0001 if x==self.x.maximum() else .0001)
         self.slice.plane.SetOrigin(self.slice.x,0,0)
+        pair=self.slice.station_tools()
+        label="Coupe "+self.names[self.group]
+        if pair:
+            punch,angle,die,v=pair
+            label+=f" · V{v:g}"
+            self.title.setToolTip(f"{punch} · {die} · V{v:g} {angle:g}°")
+        else:
+            self.title.setToolTip("")
+        self.title.setText(label)
         if self.place.isChecked():
             if not self.pending.isActive():
                 self.pending.start(16)
@@ -496,8 +557,9 @@ class Sections(QWidget):
         cut.Update()
         self.slice.edge_warning(self.trial,cut.GetOutput())
         present=cut.GetOutput().GetNumberOfLines()>0
-        self.slice.setVisible(present)
-        if present:
+        visible=present or self.slice.station_tools() is not None
+        self.slice.setVisible(visible)
+        if visible:
             self.slice.update()
 
     def preview(self,on):

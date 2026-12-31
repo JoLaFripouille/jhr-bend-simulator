@@ -30,7 +30,9 @@ def common_tools(design,rows,delta,*,references=False):
     target=round(min(angles),5)
     loaded=round(target-delta,5)
     v=design.v
-    required=max(sum(design.half[1-i//2]) for i,edge in enumerate(design.edges) if edge)
+    required=getattr(design,"max_bend_length",None)
+    if required is None:
+        required=max(sum(design.half[1-i//2]) for i,edge in enumerate(design.edges) if edge)
     def enough(kind,code):
         return sum(n*max(q-held,0) for k,r,n,q,held in rows if (k,r)==(kind,code))>=required
     preferred=getattr(design,"preferred_punch",None)

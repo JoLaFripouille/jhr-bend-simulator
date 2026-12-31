@@ -22,6 +22,8 @@ class EdgeRelief:
         slots, anchors, offsets, passes = [], [], [], []
         targets = np.ones(len(order))
         for i, ((side, n), (axis, start, end)) in enumerate(zip(order, lines)):
+            if axis not in ("X","Y"):
+                continue
             if part.seq.paired and i == 0:
                 # Deux tronçons disjoints, les bornes de ligne ne suffisent pas.
                 continue

@@ -1099,37 +1099,13 @@ class NewSheet(QDialog):
             view.close()
 
     def simulate(self):
-        from PySide6.QtWidgets import QProgressBar
-        from PySide6.QtCore import QEventLoop
         press=self.parentWidget()
         if getattr(press,"load_progress",None):return
-        dialog=QDialog(self,Qt.WindowType.Dialog|Qt.WindowType.CustomizeWindowHint|Qt.WindowType.WindowTitleHint)
-        dialog.setWindowTitle("Simulation")
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        dialog.setMinimumWidth(365)
-        layout=QVBoxLayout(dialog)
-        title=QLabel()
-        bar=QProgressBar()
-        layout.addWidget(title)
-        layout.addWidget(bar)
-        def progress(message,value):
-            title.setText(message)
-            bar.setValue(value)
-            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         try:
             self.finish()
             if self.dock.isFloating():self.dock.attach()
-            press.load_progress=progress
-            title.setText("Préparation de la tôle")
-            dialog.show()
-            try:
-                progress("Préparation de la tôle",1)
+            with press.simulation_progress(self,"Préparation de la tôle"):
                 press.install_sheet(self)
-                progress("Ouverture de la simulation",100)
-            finally:
-                press.load_progress=None
-                dialog.hide()
-                dialog.deleteLater()
             self.hide()
             press.raise_()
             press.activateWindow()
@@ -1602,8 +1578,7 @@ class NewSheet(QDialog):
             v=float(self.v.currentText().upper().replace("V","").replace(",","."))
             if not 0<v<=10000:
                 raise ValueError("Ouverture V à vérifier")
-            d=BlankDesign([f.value() for f in self.base],self.edges,self.t.value(),self.mat.currentText(),v,trims=self.trims,trial_k=self.trial_k)
-            d.step_mesh=self.step_mesh
+            d=BlankDesign([f.value() for f in self.base],self.edges,self.t.value(),self.mat.currentText(),v,trims=self.trims,trial_k=self.trial_k,step_mesh=self.step_mesh)
             d.preferred_punch=self.preferred_punch
             self.design=d
             self.history.record()

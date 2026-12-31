@@ -25,6 +25,17 @@ def u_design(path, geometry=None):
     shape = Manifold(Mesh64(points, faces))
     if shape.status() != Error.NoError or shape.volume() <= 0:
         raise ValueError("Maillage STEP non fermé.")
+    # A shorter flange at either end needs local support evaluation on both sides.
+    for tag in (4,6):
+        axial=points[tags==tag,0]
+        if len(axial) and np.any((axial>axial.min()+EPS)&(axial<axial.max()-EPS)):
+            from step_import import step_faces,radius_pairs
+            from step_graph import extract
+            solid,surfaces=geometry or step_faces(path)
+            try:
+                return extract(path,solid,surfaces,radius_pairs(surfaces,all_angles=True))
+            except ValueError:
+                break
     return dict(base=base, edges=edges, t=t, material="À renseigner", v=8*t, cuts=[],
                 step_mesh=dict(tags=tags.tolist(), points=points.round(6).tolist(),
                                faces=faces.tolist(), radius=r, base=base, edges=edges, t=t),

@@ -27,7 +27,9 @@ def estimate(material,thickness,length,edge,capacity,limit_punch=400):
         load=chart[thickness]*factor
         force=load*length/1000
         flags=[]
-        if minimum>edge:
+        if edge is None:
+            flags.append("appui à vérifier")
+        elif minimum>edge:
             flags.append("bord trop court")
         if load>limit_punch:
             flags.append("limite poinçon dépassée")
@@ -65,7 +67,8 @@ class PieceTime(QDialog):
         self.compare=QLabel()
         self.compare.setMinimumHeight(92)
         layout.addWidget(self.compare)
-        layout.addWidget(QLabel(f"Comparaison indicative {getattr(parent,'punch_ref','D10W R1')} · Pli maxi {length:g} mm · Bord mini {edge:g} mm\n"
+        border="Appui à vérifier" if edge is None else f"Bord mini {edge:g} mm"
+        layout.addWidget(QLabel(f"Comparaison indicative {getattr(parent,'punch_ref','D10W R1')} · Pli maxi {length:g} mm · {border}\n"
                                  "Vérifier le rayon, les longueurs et les collisions. Le montage 3D reste inchangé."))
         if hasattr(parent,"die_ref"):
             layout.addWidget(QLabel("Montage affiché   ·   "+check(atelier,parent.die_ref,parent.punch_ref,parent.stations)))

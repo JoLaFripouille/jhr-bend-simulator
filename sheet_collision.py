@@ -30,11 +30,55 @@ def horn_pair(solid,span,height):
 
 class ToolCheck:
     def __init__(self,trial,span=None):
-        span=span or (trial.segments[0][0][0],trial.segments[-1][0][1])
-        self.punch=prism(trial.profile["section"],span)
-        self.die=prism(trial.die_shape()[0],span)
-        if trial.horns.isChecked():
-            self.punch=horn_pair(self.punch,span,159)
+        layout=getattr(trial.part,"layout",None)
+        if layout is None:
+            span=span or (trial.segments[0][0][0],trial.segments[-1][0][1])
+            self.stations=((span[0],(span[1]-span[0],)),)
+        else:
+            self.stations=tuple((start,tuple(sizes)) for start,sizes in layout.stations)
+            if not self.stations or any(not sizes or any(s<=0 for s in sizes)
+                                        for _,sizes in self.stations):
+                raise ValueError("Montage sans longueur d’outil exploitable.")
+        # Les segments jointifs forment un poste, mais les intervalles entre
+        # postes doivent rester vides, y compris pendant les transferts.
+        self.spans=tuple((start,start+sum(sizes)) for start,sizes in self.stations)
+        def mounted(profiles):
+            solid=prism(profiles[0],self.spans[0])
+            for profile,other in zip(profiles[1:],self.spans[1:],strict=True):
+                solid=solid+prism(profile,other)
+            return solid
+        tools=getattr(layout,"tools",None)
+        if tools is None:tools=[None]*len(self.spans)
+        if len(tools)!=len(self.spans):
+            raise ValueError("Nombre de couples d’outils différent du nombre de lignes.")
+        self.tools=tuple(tuple(tool) if tool is not None else None for tool in tools)
+        sections={}
+        for tool in self.tools:
+            if tool in sections:continue
+            if tool is None:
+                sections[tool]=trial.profile["section"],trial.die_shape()[0]
+            else:
+                from tool_angles import die_section
+                punch,angle,die,opening=tool
+                if punch not in trial.profiles:
+                    raise ValueError(f"Poinçon {punch} inconnu.")
+                sections[tool]=trial.profiles[punch]["section"],die_section(opening,angle)[0]
+        self.punch=mounted([sections[tool][0] for tool in self.tools])
+        self.die=mounted([sections[tool][1] for tool in self.tools])
+        self.machine=()
+        if getattr(getattr(trial.part,"seq",None),"graph",None) is not None:
+            # Mêmes sections et portées que Trial.mount et ses deux tabliers.
+            # La queue suit les postes, le porte-poinçon couvre aussi les vides.
+            from lvd import holder_section, mounting, rectangle
+            beam=(-1500,1500)
+            tang=[(y,z+159) for y,z in mounting("10W")[0]]
+            bodies=(("queue du poinçon",mounted([tang]*len(self.spans)),True),
+                    ("porte-poinçon",prism(holder_section("10W",159),beam),True),
+                    ("tablier supérieur",prism(rectangle(108,214,282),beam),True),
+                    ("tablier inférieur",prism(rectangle(120,-200,-90),beam),False))
+            self.machine=tuple((name,body,mobile,body.bounding_box()) for name,body,mobile in bodies)
+        if len(self.spans)==1 and trial.horns.isChecked():
+            self.punch=horn_pair(self.punch,self.spans[0],159)
         self.flips=set(getattr(trial,"punch_flips",()))
         self.order=tuple(trial.order)
         self.notes={}
@@ -43,6 +87,8 @@ class ToolCheck:
         self.hits={}
         self.paths={}
         self.pivots={}
+        self.lateral={}
+        self.side_lift={}
 
     def check(self,points,tip,i=0):
         if points[:,2].max()<tip+self.punch.bounding_box()[2] and points[:,2].min()>self.die.bounding_box()[5]:
@@ -58,7 +104,15 @@ class ToolCheck:
     def intersections(self,sheet,tip,i=0):
         punch=self.punch.mirror((0,1,0)) if self.order[i] in self.flips else self.punch
         result={}
-        for name,tool in (("matrice",self.die),("poinçon",punch.translate((0,0,tip)))):
+        tools=[("matrice",self.die),("poinçon",punch.translate((0,0,tip)))]
+        if self.machine:
+            x0,y0,z0,x1,y1,z1=sheet.bounding_box()
+            for name,body,mobile,(left,back,bottom,right,front,top) in self.machine:
+                dz=tip if mobile else 0
+                if (z1<=bottom+dz or z0>=top+dz or y1<=back or y0>=front
+                        or x1<=left or x0>=right):continue
+                tools.append((name,body.translate((0,0,dz)) if mobile else body))
+        for name,tool in tools:
             overlap=sheet^tool
             if overlap.status()!=Error.NoError:
                 raise ValueError("Intersection non calculée")
@@ -110,6 +164,19 @@ class ToolCheck:
 
     def transfer(self,points,i,u,move):
         from handling import ease
+        if i in self.lateral:
+            dx,dy=self.lateral[i]
+            v=min(u,1-u)
+            if v<.23:
+                # Lever juste au-dessus du V, dégager la pièce latéralement,
+                # puis rejoindre la même pose de rotation en avant de la presse.
+                base=move.at(0 if u<.5 else 1)
+                shift=dx if u<.5 else dy
+                if shift:
+                    rise=self.side_lift.get((i,int(u>=.5)),12.)
+                    return base+[shift*ease((v-.03)/.08)*(1-ease((v-.19)/.04)),
+                                 move.clearance*ease((v-.11)/.08),
+                                 rise*ease(v/.03)+(move.lift-rise)*ease((v-.11)/.08)]
         # Raccorder le retrait avant la rotation et la présentation après.
         for key,v in (((i,True),u),((i+1,False),1-u)):
             if key in self.paths and v<.23:
@@ -132,7 +199,9 @@ class ToolCheck:
         key=i,release
         # Préférer le retrait le plus court, puis la garde la plus proche
         # de la moitié de la course précédant le contact observé.
-        height=trial.opening
+        layout=getattr(trial.part,"layout",None)
+        tool=self.tools[layout.indices[i]] if layout is not None else None
+        height=trial.opening if tool is None else tool[3]
         lift=max(0.,5.-trial.pose(i,180-trial.targets[i])[0][:,2].min()) if release else 0.
         samples={}
         def clear(t):
@@ -193,20 +262,55 @@ class ToolCheck:
             points=self.transfer(move.at(u),i,u,move)
             hits=self.check(points,151,i)
             if hits:
+                if getattr(trial.part,"layout",None) and (u<.23 or u>.77):
+                    if self.side_exit(trial,i,move):return
                 self.hits[i]=(i*200+90+k,tuple(hits))
                 self.notes[i]=f"Retournement {i+1} → {i+2}"
                 return
+
+    def side_exit(self,trial,i,move):
+        layout=trial.part.layout
+        shifts=[0.,0.]
+        for side in (0,1):
+            base=move.at(side)
+            start,sizes=layout.stations[layout.indices[i+side]]
+            lateral=[start-base[:,0].max()-10,start+sum(sizes)-base[:,0].min()+10]
+            options=[0.,*sorted(lateral,key=lambda dx:abs(start+sum(sizes)/2+dx))]
+            # Une aile peut descendre sous le V. Essayer de la dégager
+            # entièrement avant la translation au bout du tablier.
+            rises=dict.fromkeys((12.,max(12.,5.-base[:,2].min())))
+            for dx,rise in [(0.,12.)]+[(d,h) for h in rises for d in options[1:]]:
+                if dx and (i+side,not side) in self.paths:continue
+                self.side_lift[i,side]=rise
+                shifts[side]=dx
+                self.lateral[i]=tuple(shifts)
+                def clear(k):
+                    u=1-k/110 if side else k/110
+                    return not self.check(self.transfer(move.at(u),i,u,move),151,i)
+                if all(clear(k) for k in range(1,26)):break
+            else:
+                self.lateral.pop(i,None)
+                return False
+        for k in range(26,85):
+            u=k/110
+            if self.check(self.transfer(move.at(u),i,u,move),151,i):
+                self.lateral.pop(i,None)
+                return False
+        return True
 
     def scan(self,trial,previous=None,progress=None,*,limit=None):
         from croquage_orders import turns
         changes=turns(trial.part)
         if getattr(getattr(trial.part,"seq",None),"paired",False):
             changes=set(range(len(trial.order)-1))
-        full=getattr(trial,"full_cycle",False) or len(trial.order)==2
+        full=(getattr(trial,"full_cycle",False) or len(trial.order)==2 or bool(self.machine)
+              or getattr(trial.part,"layout",None) is not None)
         if full:changes=set(range(len(trial.order)-1))
         if changes:previous=None
         from sheet_contacts import FoldContacts
-        self.folds=previous.folds if previous else FoldContacts(trial.part.seq)
+        # À ordre et poses inchangés, le poinçon ne modifie pas les contacts entre pans.
+        cached=previous.folds if previous else getattr(self,"fixed_folds",None)
+        self.folds=cached if cached is not None else FoldContacts(trial.part.seq)
         indices=list(range(len(trial.targets)))
         if previous is not None:
             # Montage identique sauf enlèvement de matière aux deux bouts
@@ -223,9 +327,9 @@ class ToolCheck:
         for n,i in enumerate(indices):
             if progress:
                 title="Bigornes" if previous is not None else "Contrôle des collisions"
-                progress(f"{title} · pli {i+1} · {n+1}/{len(indices)}",
-                         78+int(20*n/len(indices)) if previous is not None else 8+int(70*n/len(indices)))
-            if previous is None:self.folds.scan(trial,i)
+                progress(f"{title} · pli {i+1}/{len(trial.targets)}",
+                         78+int(20*n/len(indices)) if previous is not None else 8+int(88*n/len(indices)))
+            if cached is None:self.folds.scan(trial,i)
             angle=trial.targets[i]
             last_angle=None
             solid=None
@@ -235,7 +339,8 @@ class ToolCheck:
             # Réutilisation locale au même montage, même ordre et même présentation.
             # Un retrait corrigé dépend aussi du transfert et reste à recalculer.
             cache=getattr(self,"clear_strokes",None)
-            key=(i,self.order[i] in self.flips)
+            if cache is not None:
+                key=(self.stations,self.tools,trial.station_center(i),self.order,i,self.order[i] in self.flips)
             phases=() if cache is not None and key in cache else (20,45,70,*stroke,*range(19,-1,-1),*release)
             for phase in phases:
                 a,gap=trial.bend_phase(i,phase)
@@ -276,10 +381,11 @@ class ToolCheck:
     def cleared_by_horns(self,trial):
         """Comparer les mêmes poses des plis en conflit, sans modifier la pièce."""
         from copy import copy
+        if len(self.spans)!=1:return []
         candidates=[i for i,(_,hits) in self.hits.items() if "poinçon" in hits]
         if not candidates:return []
         alternative=copy(self)
-        alternative.punch=horn_pair(self.punch,(trial.segments[0][0][0],trial.segments[-1][0][1]),159)
+        alternative.punch=horn_pair(self.punch,self.spans[0],159)
         cleared=[]
         for i in candidates:
             target=180-trial.targets[i]
@@ -300,7 +406,7 @@ class ToolCheck:
         if lo<=0<=hi:return ""
         # Identifier la rive de la pièce par sa position réelle dans la presse.
         pts,_=trial.pose(i,0)
-        if part.seq.anchors is not None:return ""
+        if part.seq.anchors is not None or getattr(part.seq,"graph",None):return ""
         candidates=[s for s in (2*(1-dim),2*(1-dim)+1) if part.design.edges[s]]
         if not candidates:return ""
         def gap(s):

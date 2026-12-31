@@ -4,8 +4,8 @@ import json
 import re
 from pathlib import Path
 from PySide6.QtWidgets import QComboBox
-from PySide6.QtCore import Qt, QPointF
-from PySide6.QtGui import QPainter,QPainterPath,QPen,QColor,QIcon,QPixmap
+from PySide6.QtCore import Qt, QPointF, QRectF
+from PySide6.QtGui import QPainter,QPainterPath,QPen,QColor,QIcon,QPixmap,QTransform
 from PySide6.QtWidgets import (QDialog,QWidget,QLabel,QHBoxLayout,QVBoxLayout,QTableWidget,
     QTableWidgetItem,QHeaderView,QDoubleSpinBox,QAbstractItemView)
 
@@ -17,7 +17,7 @@ def dot(axis):
     pix.fill(Qt.GlobalColor.transparent)
     p=QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setBrush(QColor(COLORS[axis]))
+    p.setBrush(QColor(COLORS.get(axis,"#ffc46b")))
     p.setPen(QPen(QColor("#182a40"),2))
     p.drawEllipse(2,2,20,20)
     p.end()
@@ -91,8 +91,16 @@ class Blank(QWidget):
     def __init__(self):
         super().__init__()
         self.setMinimumHeight(190)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.mark=None
+        self.bubble=QLabel(self)
+        self.bubble.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.bubble.setStyleSheet("background:#102334;color:white;border:1px solid #65dfd1;border-radius:6px;padding:6px;font:10pt 'Segoe UI'")
+        self.bubble.hide()
 
     def geometry_for(self,pts,tris,lines):
+        self.mark=None
+        self.bubble.hide()
         self.lines=lines
         self.low=pts[:,:2].min(0)
         self.size=np.ptp(pts[:,:2],axis=0)
@@ -101,6 +109,7 @@ class Blank(QWidget):
         top=tris[np.all(np.isclose(pts[tris,2],pts[:,2].max(),atol=1e-4),axis=1)]
         edges=np.concatenate([top[:,[0,1]],top[:,[1,2]],top[:,[2,0]]])
         unique,counts=np.unique(np.sort(edges,axis=1),axis=0,return_counts=True)
+        self.edges=pts[unique[counts==1],:2]
         adj={}
         for i,j in unique[counts==1]:
             adj.setdefault(i,set()).add(j)
@@ -118,19 +127,71 @@ class Blank(QWidget):
                         break
         self.update()
 
+    def drawing_transform(self):
+        scale=min((self.width()-66)/self.size[0],(self.height()-60)/self.size[1])
+        tr=QTransform()
+        tr.translate(self.width()/2,self.height()/2)
+        tr.scale(scale,-scale)
+        tr.translate(*(-self.low-self.size/2))
+        return tr
+
+    def limits(self,point,dim):
+        # Intersections de la droite de mesure avec les contours réels.
+        a,b=self.edges[:,0],self.edges[:,1]
+        k=1-dim
+        delta=b[:,k]-a[:,k]
+        u=np.divide(point[k]-a[:,k],delta,out=np.full(len(a),np.inf),where=abs(delta)>1e-9)
+        valid=(u>=-1e-9)&(u<=1+1e-9)
+        hits=a[valid,dim]+u[valid]*(b[valid,dim]-a[valid,dim])
+        along=(abs(delta)<=1e-9)&(abs(point[k]-a[:,k])<1e-8)
+        hits=np.r_[hits,self.edges[along,:,dim].ravel()]
+        # Seuls les deux bords extrêmes comptent, même à travers une découpe.
+        if len(hits):
+            return hits.min(),hits.max()
+
+    def mousePressEvent(self,event):
+        self.mark=None
+        self.bubble.hide()
+        self.update()
+        if event.button()!=Qt.MouseButton.LeftButton:return
+        tr=self.drawing_transform()
+        click=tr.inverted()[0].map(event.position())
+        point=np.array([click.x(),click.y()])
+        spans=[self.limits(point,d) for d in (0,1)]
+        if any(span is None or not span[0]<=point[d]<=span[1] for d,span in enumerate(spans)):
+            return
+        self.mark=point
+        self.spans=spans
+        rows=[f"{axis}   {mm(hi-lo)} mm" for axis,(lo,hi) in zip("XY",spans)]
+        self.bubble.setTextFormat(Qt.TextFormat.PlainText)
+        self.bubble.setText("\n".join(rows))
+        self.bubble.adjustSize()
+        self.place_bubble()
+        self.bubble.show()
+
+    def place_bubble(self):
+        tr=self.drawing_transform()
+        pos=tr.map(QPointF(*self.mark))
+        w,h=self.bubble.width(),self.bubble.height()
+        x,y=pos.x(),pos.y()
+        x=x+14 if x+14+w<=self.width() else x-w-14
+        y=y+14 if y+14+h<=self.height() else y-h-14
+        self.bubble.move(max(0,min(round(x),self.width()-w)),max(0,min(round(y),self.height()-h)))
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if self.mark is not None:self.place_bubble()
+
     def paintEvent(self,event):
         p=QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(),QColor("#0d1926"))
-        scale=min((self.width()-66)/self.size[0],(self.height()-60)/self.size[1])
-        p.translate(self.width()/2,self.height()/2)
-        p.scale(scale,-scale)
-        p.translate(*(-self.low-self.size/2))
+        p.setTransform(self.drawing_transform())
         p.fillPath(self.outline,QColor("#43596e"))
         p.setPen(QPen(QColor("#cddbe7"),0))
         p.drawPath(self.outline)
         for i,(axis,a,b) in enumerate(self.lines,1):
-            pen=QPen(QColor(COLORS[axis]),2,Qt.PenStyle.DashLine)
+            pen=QPen(QColor(COLORS.get(axis,"#ffc46b")),2,Qt.PenStyle.DashLine)
             pen.setCosmetic(True)
             p.setPen(pen)
             p.drawLine(QPointF(*a),QPointF(*b))
@@ -139,10 +200,40 @@ class Blank(QWidget):
             p.resetTransform()
             if axis=="X":
                 pos.setX(16)
-            else:
+            elif axis=="Y":
                 pos.setY(14)
             p.drawText(pos+QPointF(-5,5),str(i))
             p.restore()
+        if self.mark is not None:
+            tr=p.transform()
+            p.resetTransform()
+            center=tr.map(QPointF(*self.mark))
+            p.setPen(QPen(QColor("#ffce78"),1.5))
+            font=p.font()
+            font.setBold(True)
+            font.setPixelSize(15)
+            p.setFont(font)
+            bounds=tr.mapRect(self.outline.boundingRect())
+            for d,span in enumerate(self.spans):
+                for v in span:
+                    q=self.mark.copy()
+                    q[d]=v
+                    end=tr.map(QPointF(*q))
+                    tick=QPointF(0,5) if d==0 else QPointF(5,0)
+                    p.drawLine(center,end)
+                    p.drawLine(end-tick,end+tick)
+                # Garder le repère hors de la tôle, même au droit d'un biais.
+                label=(QPointF(bounds.right()+15,end.y()) if d==0
+                       else QPointF(end.x(),bounds.top()-15))
+                p.save()
+                p.setPen(QPen(QColor("#ffce78"),1,Qt.PenStyle.DotLine))
+                p.drawLine(end,label-QPointF(9,0) if d==0 else label+QPointF(0,9))
+                p.setPen(QColor("#ffce78"))
+                p.drawText(QRectF(label.x()-9,label.y()-10,18,20),Qt.AlignmentFlag.AlignCenter,"XY"[d])
+                p.restore()
+            p.setBrush(QColor("#ffce78"))
+            p.setPen(QPen(QColor("#142231"),1))
+            p.drawEllipse(center,4,4)
         p.end()
 
 
@@ -221,15 +312,17 @@ class Analysis(QDialog):
         self.k.valueChanged.connect(recalc)
         self.rule.currentIndexChanged.connect(recalc)
         recalc()
-        root.addWidget(QLabel("Axes du flan   ·   <font color='#39ddca'>● X</font>   ·   <font color='#c3a0ff'>● Y</font>      Une même lettre indique des plis parallèles."))
+        root.addWidget(QLabel("Axes du flan   ·   <font color='#39ddca'>● X</font>   ·   <font color='#c3a0ff'>● Y</font>      Clic sur la tôle pour mesurer · Clic droit pour effacer"))
         grid=QTableWidget(len(order),6 if moves else 4)
-        grid.setHorizontalHeaderLabels(["Pli","Axe","Longueur du pli","Hauteur ext.","Poste","Après le pli"][:grid.columnCount()])
+        graph=getattr(getattr(part,"seq",None),"graph",None)
+        grid.setHorizontalHeaderLabels(["Pli","Axe","Longueur du pli","Angle intérieur" if graph else "Hauteur ext.","Poste","Après le pli"][:grid.columnCount()])
         grid.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         grid.verticalHeader().hide()
-        grid.setMinimumHeight(36+30*len(order))
+        grid.setMinimumHeight(36+30*min(8,len(order)))
         grid.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         for i,(axis,a,b) in enumerate(self.blank.lines):
-            fields=[str(i+1),axis,mm(np.linalg.norm(b-a))+" mm",mm(outside_height(part,order[i]))+" mm"]
+            detail=mm(part.targets[i])+"°" if graph else mm(outside_height(part,order[i]))+" mm"
+            fields=[str(i+1),axis,mm(np.linalg.norm(b-a))+" mm",detail]
             if moves:
                 fields.append(str(stations[i])+" mm")
                 fields.append(f"Rotation {np.degrees(moves[i].angle):+.0f}°" if i<len(moves) and moves[i].angle else ("Translation" if i<len(moves) else "Fin du cycle"))

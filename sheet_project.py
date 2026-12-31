@@ -16,8 +16,11 @@ def project_preset(source):
     settings=source.parent/PROJECT_SETTINGS
     if not settings.is_file():return None
     preset=json.loads(settings.read_text(encoding="utf-8-sig"))
-    if preset!={"material":"Aluminium","t":3,"v":24}:
-        raise ValueError("Préréglage projet invalide · attendu Aluminium 3 mm V24")
+    if preset!={"material":"Aluminium","t":3,"v":24} and not (
+        isinstance(preset,dict) and set(preset)=={"material","t","v"}
+        and preset["material"] in ("Inox 316","Inox 304","Acier S235JRG2")
+        and preset["t"]==1.5 and preset["v"] in (12,16)):
+        raise ValueError("Préréglage projet invalide · vérifier matière, épaisseur et V")
     return preset
 
 
@@ -26,15 +29,24 @@ def step_data(window,source,preset):
     from atelier import load
     shop=load()
     machine=shop["machines"][shop["active"]]
-    from step_import import step_faces, radius_pairs
+    from step_import import step_faces, radius_pairs, has_oblique
     geometry=step_faces(source)
+    pairs=radius_pairs(geometry[1],all_angles=True)
+    angled=has_oblique(pairs)
     try:
-        data=read_design(source,geometry)
+        if angled:raise ValueError("Profil à angles variables")
+        if preset and preset["material"]=="Inox 316" and len(pairs)==2:
+            from step_u import u_design
+            data=u_design(source,geometry)
+        else:
+            data=read_design(source,geometry)
     except ValueError:
         from step_drawing import batch_design
         from step_u import u_design
         from step_wing import identify
-        if len(radius_pairs(geometry[1]))==2:
+        if angled:
+            data=batch_design(source,geometry=geometry)
+        elif len(pairs)==2:
             try:data=u_design(source,geometry)
             except ValueError:data=batch_design(source,geometry=geometry)
         else:
@@ -44,7 +56,7 @@ def step_data(window,source,preset):
     if preset:
         if not any(data["edges"]):return data
         if abs(data["t"]-preset["t"])>.0001:
-            raise ValueError("Épaisseur STEP différente du préréglage 3 mm")
+            raise ValueError("Épaisseur STEP différente du préréglage projet")
         data=dict(data,material=preset["material"],v=preset["v"],
                   machine=machine["name"] if window.saved_machines else "Par défaut · 3 050 mm")
     return data
@@ -69,7 +81,20 @@ def calculate(window,source,folder):
             return export_step_pdf(source,folder,float(shop["machines"][shop["active"]]["length"]))
         if preset:
             if not any(data["edges"]):return dict(pdf="",folds=0,alerts=["Sans pli · ignorée"])
-            alerts.append("Aluminium 3 mm · V24 · rayon estimé")
+            alerts.append(f'{data["material"]} {data["t"]:g} mm · V{data["v"]:g}')
+    else:
+        data=json.loads(path.read_bytes())
+    if (data.get("step_mesh") or {}).get("graph"):
+        window.install_graph(data,requested_v=data.get("v"))
+        alerts.extend([window.part.design.note,"Plan par panneaux non pris en charge · faisabilité non validée"])
+        c=window.tool_check
+        if c is None:alerts.append("Contrôle indisponible")
+        else:
+            alerts.extend(f"Pli {i+1} · {', '.join(names)}" for i,(_,names) in sorted(c.hits.items()))
+            alerts.extend(f"Pli {i+1} · contact entre ailes" for i in sorted(c.folds.events))
+            if getattr(c,"failed",0):alerts.append("Essais incomplets")
+        return dict(pdf="",folds=len(window.order),alerts=alerts)
+    if source.suffix.lower() in (".step",".stp"):
         path=folder/(source.stem+".json")
         with path.open("x",encoding="utf8") as f:json.dump(data,f,ensure_ascii=False)
     from new_sheet import NewSheet
@@ -84,6 +109,10 @@ def calculate(window,source,folder):
     raw=json.loads(path.read_bytes())
     if raw.get("machine")!=editor.machine.currentText():alerts.append("Machine absente")
     if d.material=="À renseigner":alerts.append("Matière et V à confirmer")
+    if d.material=="Inox 316":
+        alerts.append(d.note+" · faisabilité non validée")
+        if d.n and not (d.step_mesh or {}).get("radius"):
+            return dict(pdf="",folds=d.n,alerts=alerts+["Rayon source absent · plan non généré"])
     order=d.bend_order()
     flips=None
     if d.n:
@@ -411,6 +440,12 @@ class Project(QDialog):
             if source.suffix.lower()!=".json":
                 data=step_data(window,source,project_preset(source))
                 if not data or not any(data["edges"]):raise ValueError("Aucun pli simulable reconnu.")
+                if (data.get("step_mesh") or {}).get("graph"):
+                    with window.simulation_progress(self,"Préparation des panneaux"):
+                        window.install_graph(data,requested_v=data.get("v"))
+                    editor.deleteLater()
+                    self.accept()
+                    return
             editor.load_design(source,strict=True,import_data=data)
             if not editor.design or not editor.design.n:raise ValueError("Pièce sans pli.")
             editor.simulate()

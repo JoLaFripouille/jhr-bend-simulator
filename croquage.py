@@ -28,6 +28,9 @@ class Croquage:
 
 def groups(d):
     """Reconnaît deux demi-passes encadrant des passes et cordes égales."""
+    # L'ordre de stockage des liaisons STEP ne décrit pas une suite de pans.
+    if getattr(d,"step_mesh",None) and d.step_mesh.get("graph"):
+        return []
     result = []
     for side, edge in enumerate(d.edges):
         profile = d.profiles[side]

@@ -10,6 +10,19 @@ TABLE=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"JHR"/"BendSimulator"/"Fl
 RATIO={"Acier S235JRG2":.16,"Acier S355J2G3":.19,"Inox 304":.21,
        "Aluminium":.14,"Aluminium 5083 H111":.14,"Aluminium 5754 H111":.13}
 
+def estimated_radius(material,opening,nose,t=None):
+    """Estimation en l'air uniquement pour les nuances documentées."""
+    ratio=RATIO.get(material)
+    # AMADA New AFH Standard 2021 p.72 : inox générique, pas de mesure 316.
+    if uncalibrated_inox(material) and t is not None and abs(t-1.5)<1e-5:
+        ri={12:2.,16:2.6}.get(opening)
+        if ri is not None:return max(float(nose),ri)
+    return None if ratio is None else max(float(nose),round(ratio*opening,4))
+
+
+def uncalibrated_inox(material):
+    return material.casefold().startswith("inox") and material not in RATIO
+
 
 def reform(points,tri,frames,groups,radii,t,r):
     result=points.copy()
@@ -42,15 +55,16 @@ def calibrated(source,material,opening,nose=1):
     from developpe import table90
     tray=hasattr(source,"frames")
     t=source.thickness if tray else source.bends[0].thickness
-    estimated=material in RATIO
+    predicted=estimated_radius(material,opening,nose,t)
+    estimated=predicted is not None
     nominal=source.inner_radius if tray else source.bends[0].inner_radius
     if not estimated and (material.split()[0].lower() not in ("aluminium","acier","inox") or
                           (not tray and source.bends[1].inner_radius!=nominal)):
         return source,"Rayon STEP · nuance sans abaque · K 0,50"
-    r=max(float(nose),round(RATIO[material]*opening,4)) if estimated else nominal
+    r=predicted if estimated else nominal
     k=.44
     note="K 0,44 estimé"
-    for family,punch,die,loss in table90(t,material):
+    for family,punch,die,loss in (() if uncalibrated_inox(material) else table90(t,material)):
         if die.upper().strip()==f"V{opening:g}":
             k=((2*(r+t)-loss)*2/np.pi-r)/t
             if 0<=k<=1:
@@ -79,5 +93,5 @@ def calibrated(source,material,opening,nose=1):
             raise ValueError("Développé non plan")
     except ValueError as exc:
         return source,f"{exc} · rayon STEP conservé · K 0,50"
-    label="Ri estimé" if estimated else "Ri STEP"
+    label="Ri estimé" if estimated else "Sans abaque de nuance · Ri STEP"
     return part,f"{label} {r:g} mm · Re {r+t:g} mm · {note}".replace(".",",")

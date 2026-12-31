@@ -108,6 +108,35 @@ class ContactOverlay:
         self.actor.SetPosition(*self.view.actor.GetPosition())
         self.actor.VisibilityOn()
 
+def _narrow_groups(lo,hi,left,right):
+    """Écarter les triangles hors de la boîte du groupe opposé, dans les deux sens."""
+    for _ in range(4):
+        if not len(left):break
+        low=lo[left].min(0)
+        high=hi[left].max(0)
+        keep=(lo[right,0]<=high[0])&(hi[right,0]>=low[0])
+        for k in (1,2):
+            keep&=(lo[right,k]<=high[k])&(hi[right,k]>=low[k])
+        left,right=right[keep],left
+    return left,right
+
+
+def _overlap_xy(triangles,a,b):
+    """Axe séparateur en projection XY pour les triangles longs autour des trous."""
+    keep=np.ones(len(a),bool)
+    for f,g in ((a,b),(b,a)):
+        v0,v1,v2=triangles[f[keep]].transpose(1,0,2)
+        other=triangles[g[keep]]
+        dx,dy,_=(v1-v0).T
+        tol=1.e-6*(abs(dx)+abs(dy))
+        side=dx[:,None]*(other[:,:,1]-v0[:,1,None])-dy[:,None]*(other[:,:,0]-v0[:,0,None])
+        end=dx*(v2[:,1]-v0[:,1])-dy*(v2[:,0]-v0[:,0])
+        above=(side>(np.maximum(end,0)+tol)[:,None]).all(1)
+        below=(side<(np.minimum(end,0)-tol)[:,None]).all(1)
+        keep[keep]=~(above|below)
+    return keep
+
+
 class FoldContacts:
     """Comparer la partie mobile du pli aux faces fixes et aux autres retours."""
     def __init__(self,seq):
@@ -135,16 +164,20 @@ class FoldContacts:
     def partitions(self,i):
         if i not in self.groups:
             side,k=self.seq.order[i]
-            ids=np.asarray(self.seq.groups[side]).reshape(-1,4)[33*k:]
-            labels=np.zeros(len(self.seq.base),dtype=np.int8)
-            labels[ids[:31]]=1
-            labels[ids[31:]]=2
-            if self.seq.anchors is not None:
-                source,weights=self.seq.anchors
-                labels=np.where(abs(weights)>1e-8,labels[source],0).max(1)
-            if getattr(self.seq,"wings",None):labels=self.seq.wings.labels[side]
-            if getattr(self.seq,"paired",False) and side==0:
-                labels=np.maximum(labels,self.seq.wings.labels[1])
+            if getattr(self.seq,"graph",None):
+                labels=np.asarray(self.seq.graph.labels[k],dtype=np.int8)
+            elif getattr(self.seq,"wings",None):
+                labels=self.seq.wings.labels[side]
+                if getattr(self.seq,"paired",False) and side==0:
+                    labels=np.maximum(labels,self.seq.wings.labels[1])
+            else:
+                ids=np.asarray(self.seq.groups[side]).reshape(-1,4)[33*k:]
+                labels=np.zeros(len(self.seq.base),dtype=np.int8)
+                labels[ids[:31]]=1
+                labels[ids[31:]]=2
+                if self.seq.anchors is not None:
+                    source,weights=self.seq.anchors
+                    labels=np.where(abs(weights)>1e-8,labels[source],0).max(1)
             tags=labels[self.faces]
             fixed=np.flatnonzero(tags.max(1)==0)
             moving=np.flatnonzero(tags.min(1)==2)
@@ -155,15 +188,19 @@ class FoldContacts:
     def detect(self,i,points):
         fixed,moving,arc=self.partitions(i)
         triangles=points[self.faces]
-        lo=triangles.min(1)
-        hi=triangles.max(1)
-        block=12
+        a,b,c=triangles.transpose(1,0,2)
+        lo=np.minimum(np.minimum(a,b),c)
+        hi=np.maximum(np.maximum(a,b),c)
         hits=[]
         coplanar=reference(0)
         # Une paire de faces solidaires ne peut pas créer un nouveau contact.
         for left,right in ((moving,fixed),(arc,fixed),(arc,moving)):
+            if len(self.faces)>3000:
+                left,right=_narrow_groups(lo,hi,left,right)
             if not len(left) or not len(right):continue
+            block=1 if len(left)*len(right)<=4_000_000 else 12
             def boxes(indices):
+                if block==1:return lo[indices],hi[indices]
                 starts=np.arange(0,len(indices),block)
                 return np.minimum.reduceat(lo[indices],starts),np.maximum.reduceat(hi[indices],starts)
             low,high=boxes(left)
@@ -174,15 +211,23 @@ class FoldContacts:
                 for k in (0,1):
                     mask&=(low[sl,k,None]<=high2[:,k])&(high[sl,k,None]>=low2[:,k])
                 u,v=np.where(mask)
-                for off in range(0,len(u),512):
-                    batch=slice(off,off+512)
-                    a=(block*(u[batch,None]+start)+np.arange(block)).repeat(block,axis=1).ravel()
-                    b=np.tile(block*v[batch,None]+np.arange(block),(1,block)).ravel()
-                    ok=(a<len(left))&(b<len(right))
-                    a,b=left[a[ok]],right[b[ok]]
-                    for k in (2,1,0):
-                        ok=(lo[a,k]<=hi[b,k])&(hi[a,k]>=lo[b,k])
-                        a,b=a[ok],b[ok]
+                count=8192 if block==1 else 512
+                for off in range(0,len(u),count):
+                    batch=slice(off,off+count)
+                    if block==1:
+                        a=left[u[batch]+start]
+                        b=right[v[batch]]
+                    else:
+                        a=(block*(u[batch,None]+start)+np.arange(block)).repeat(block,axis=1).ravel()
+                        b=np.tile(block*v[batch,None]+np.arange(block),(1,block)).ravel()
+                        ok=(a<len(left))&(b<len(right))
+                        a,b=left[a[ok]],right[b[ok]]
+                        for k in (2,1,0):
+                            ok=(lo[a,k]<=hi[b,k])&(hi[a,k]>=lo[b,k])
+                            a,b=a[ok],b[ok]
+                    if len(a)>32:
+                        keep=_overlap_xy(triangles,a,b)
+                        a,b=a[keep],b[keep]
                     ok=~np.any(self.faces[a,:,None]==self.faces[b,None,:],axis=(1,2))
                     for f,g in zip(a[ok],b[ok]):
                         p,q=[0.]*3,[0.]*3

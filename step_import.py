@@ -46,12 +46,12 @@ class Cylinder:
                 and np.linalg.norm(np.cross(self.axis, self.center - other.center)) < EPS)
 
 
-def quarter_cylinder(face):
+def bend_cylinder(face, *, right_only=False):
     surface = BRepAdaptor_Surface(face, True)
     if surface.GetType() != GeomAbs_Cylinder:
         return None
     first, last = surface.FirstUParameter(), surface.LastUParameter()
-    if abs(last - first - pi / 2) > EPS:
+    if not EPS < last-first < pi-EPS or (right_only and abs(last-first-pi/2)>EPS):
         return None
     cylinder = surface.Cylinder()
     axis = xyz(cylinder.Axis().Direction())
@@ -65,10 +65,18 @@ def quarter_cylinder(face):
     return Cylinder(center, axis, tuple(radial), cylinder.Radius())
 
 
-def radius_pairs(faces):
+def quarter_cylinder(face):
+    return bend_cylinder(face, right_only=True)
+
+
+def has_oblique(pairs):
+    return any(abs(c.radial[0] @ c.radial[1]) > 1e-8 for c, _, _ in pairs)
+
+
+def radius_pairs(faces, *, all_angles=False):
     groups = []
     for face in faces:
-        cylinder = quarter_cylinder(face)
+        cylinder = bend_cylinder(face, right_only=not all_angles)
         if cylinder is None:
             continue
         for group in groups:
@@ -126,7 +134,7 @@ def identify_bends(faces):
     return basis, bends
 
 
-def triangulate(solid, faces, basis):
+def triangulate(solid, faces, basis, *, center_x=True):
     mesh = BRepMesh_IncrementalMesh(solid, 0.02, False, 0.10)
     if not mesh.IsDone():
         raise ValueError("OCCT n'a pas terminé le maillage de la pièce.")
@@ -151,7 +159,8 @@ def triangulate(solid, faces, basis):
             tri = tuple(mapping[node] for node in surface.Triangle(i).Get())
             triangles.append(tri[::-1] if reverse else tri)
     points = np.array(vertices)
-    points[:, 0] -= (points[:, 0].max() + points[:, 0].min()) / 2
+    if center_x:
+        points[:, 0] -= (points[:, 0].max() + points[:, 0].min()) / 2
     return points, np.array(triangles)
 
 

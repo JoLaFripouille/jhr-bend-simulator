@@ -17,7 +17,7 @@ class BendSlider(QSlider):
 
     def set_lines(self,lines):
         self.alerts={}
-        self.marks = [(200*i+84, QColor(COLORS[line[0]])) for i,line in enumerate(lines)]
+        self.marks = [(200*i+84, QColor(COLORS.get(line[0],"#ffc46b"))) for i,line in enumerate(lines)]
         self.update()
 
     def center_for(self, value):

@@ -36,7 +36,7 @@ class FormedProfile:
             if not 0<abs(angle)<180:
                 raise ValueError(f"Pli {i+1} · angle nul ou fermé.")
             allowance=(radius+k*thickness)*radians(abs(angle))
-            if loss is not None:
+            if loss is not None and loss[i] is not None:
                 allowance=2*outside_setback(radius+thickness,angle)-loss[i]
             if allowance<=0:
                 raise ValueError("Déduction incompatible avec ce rayon.")
@@ -165,6 +165,8 @@ class BlankDesign:
     """Fond et quatre successions de plis partant des bords vers l’extérieur."""
 
     def bend_order(self):
+        if self.step_mesh and self.step_mesh.get("graph"):
+            return [(0,i) for i in self.step_mesh["order"]]
         from croquage import groups
         # Pour un U, former les retours avant les deux demi-arcs, puis fermer au centre.
         arcs = [g for g in groups(self) if abs(g.turn) >= 179.999]
@@ -185,16 +187,39 @@ class BlankDesign:
         self.preferred_punch=preferred_punch
         self.trims=dict(trims or {})
         if not all(np.isfinite(v) for v in self.trims.values()):raise ValueError('Décalage invalide')
-        from bend_rule import RATIO
+        from bend_rule import RATIO,estimated_radius,uncalibrated_inox
         self.base=np.array(base,float)
         self.t,self.v,self.material=t,v,material
         self.edges=edges
-        self.r=max(nose,round(v*RATIO.get(material,.16),4))
-        row=machine_row(material,t,v) if trial_k is None else None
+        if step_mesh and step_mesh.get("graph"):
+            from types import SimpleNamespace
+            joints=step_mesh["graph"]
+            self.r=estimated_radius(material,v,nose,t)
+            if self.r is None:self.r=max(nose,t)
+            self.n=len(joints)
+            self.half=np.repeat((self.base/2)[:,None],2,axis=1)
+            self.flat=self.base.copy()
+            k=.44 if trial_k is None else trial_k
+            bends=[Fold(float(np.degrees(j["theta"])),self.r,t,(self.r+k*t)*j["theta"]) for j in joints]
+            self.profiles=[SimpleNamespace(bends=bends),None,None,None]
+            self.note=f"Rayons estimés · développé estimé K {k:g} · hors étalonnage outil"
+            if estimated_radius(material,v,nose,t) is None:self.note="Aperçu seul · hypothèse Ri = max(épaisseur, nez) · "+self.note
+            return
+        unknown=uncalibrated_inox(material)
+        self.r=estimated_radius(material,v,nose,t)
+        if unknown:
+            source=(step_mesh or {}).get("radius")
+            if self.r is None:self.r=max(nose,t)
+        elif self.r is None:
+            self.r=max(nose,round(v*.16,4))
+        row=machine_row(material,t,v) if trial_k is None and not unknown else None
         self.note=("Dev Flatten · "+row["poincon"][0]+" · pertes interpolées" if row else "Sans table · K 0,44 estimé")
         if trial_k is not None:
             self.note=f"Essai · K {trial_k} · hors table atelier".replace(".",",")
-        if material not in RATIO:
+        if unknown:
+            origin="inox générique AMADA" if estimated_radius(material,v,nose,t) is not None else "supposé · aperçu uniquement"
+            self.note+=f" · rayon {origin} {self.r:g} mm · sans abaque {material}"
+        elif material not in RATIO:
             self.note+=" · rayon indicatif 16 % du V"
         self.profiles=[]
         self.half=np.repeat((self.base/2)[:,None],2,axis=1)
@@ -206,7 +231,16 @@ class BlankDesign:
             lengths,turns=zip(*items)
             losses=None
             if row:
-                losses=cubic(row["angles"],100-np.array(row["developes"]),[180-abs(a) for a in turns])
+                angles=row["angles"]
+                openings=180-np.abs(turns)
+                inside=(openings>=min(angles))&(openings<=max(angles))
+                losses=[None]*len(turns)
+                if inside.any():
+                    values=cubic(angles,100-np.array(row["developes"]),openings[inside])
+                    for j,value in zip(np.flatnonzero(inside),values):
+                        losses[j]=value
+                if not inside.all():
+                    self.note="Dev Flatten si angle couvert · hors plage K 0,44 estimé"
             p=FormedProfile("",1.,t,material,self.r,[self.base[side//2],*lengths],turns,loss=losses,
                             **({"k":trial_k} if trial_k is not None else {}))
             self.profiles.append(p)

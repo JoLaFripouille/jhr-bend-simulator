@@ -47,10 +47,20 @@ class Sequence:
         # Sur chaque rive, plier les lèvres extérieures avant le pli du fond.
         self.order = self._validated_order(order)
         self.flat_branches={}
-        self.base, triangles, self.groups = d.mesh(gap=corners.get("gap", 1.))
         self.binding=None
         self.wings=None
         self.paired=False
+        self.graph=None
+        if d.step_mesh and d.step_mesh.get("graph"):
+            from step_graph import Graph
+            if cuts or corners.get("relief","none")!="none":
+                raise ValueError("Les découpes et angles sont liés au STEP.")
+            self.graph=Graph(d)
+            d.flat=self.graph.size.copy()
+            self.faces=np.asarray(self.graph.faces,int)
+            self.anchors=None
+            return
+        self.base, triangles, self.groups = d.mesh(gap=corners.get("gap", 1.))
         if d.step_mesh and d.step_mesh.get("wing_tabs"):
             from step_wing import Wings
             self.wings=Wings(d)
@@ -96,7 +106,6 @@ class Sequence:
 
     def frame(self, position, *, active=None, angle=None):
         """Position en nombre de plis réalisés, éventuellement fractionnaire."""
-        coords = self.base.copy()
         amounts = [np.zeros(len(edge)) for edge in self.design.edges]
         for n, (side, i) in enumerate(self.order):
             amounts[side][i] = min(1., max(0., position-n))
@@ -104,7 +113,9 @@ class Sequence:
             side,i = active
             amounts[side][i] = angle / abs(self.design.edges[side][i][1])
         if self.paired:amounts[1][0]=amounts[0][0]
+        if self.graph:return self.graph.frame(amounts[0])
         if self.wings:return self.wings.frame(amounts)
+        coords = self.base.copy()
         for side, profile in enumerate(self.design.profiles):
             if profile is None or np.all(amounts[side] == 1):
                 continue
@@ -175,7 +186,7 @@ class Playback(PartView):
         side, j = self.sequence.order[i]
         turn = self.sequence.design.edges[side][j][1]
         angle = 180-abs(turn)*(value/1000-i)
-        label = ("X−", "X+", "Y−", "Y+")[side]
+        label = self.sequence.graph.lines[j][0] if self.sequence.graph else ("X−", "X+", "Y−", "Y+")[side]
         self.status.setText(f"Pli {i+1}/{len(self.sequence.order)} · {label} · Int. {angle:.1f}°".replace(".", ","))
         if value == self.slider.maximum():
             self.pause()

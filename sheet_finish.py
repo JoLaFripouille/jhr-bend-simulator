@@ -62,7 +62,10 @@ def install(actor):
         float strip=1.-smoothstep(.01,width*.58,abs(band+.38));
         vec3 glint=vec3(.86,.94,1.)*(panel+.74*rim)+vec3(1.,.94,.84)*strip;
         if (steel) glint=vec3(.70,.90,1.19)*(panel+.74*rim+strip);
-        if (metalFamily>0 && collisionPaint==0)
+        // Les cellules de contact sont rouges ou orange. Garder la finition
+        // sur les autres faces, même pendant une alerte.
+        bool contact=collisionPaint!=0 && gl_FragData[0].r>gl_FragData[0].b+.05;
+        if (metalFamily>0 && !contact)
             gl_FragData[0].rgb=mix(base,vec3(1.),min(glint*gloss,vec3(.78)));
     """,False)
     uniforms=shader.GetFragmentCustomUniforms()
@@ -78,8 +81,12 @@ def bind(mesh,actor,flat,material):
     data=numpy_to_vtk(coords,deep=True)
     data.SetName("stock_mm")
     mesh.GetPointData().AddArray(data)
-    family={"Acier":1,"Inox":2,"Aluminium":3}.get(material.partition(" ")[0],0)
     u=actor.GetShaderProperty().GetFragmentCustomUniforms()
-    u.SetUniformi("metalFamily",family)
     u.SetUniformf("sheetHeight",max(float(coords[:,2].max()),.001))
+    tint(actor,material)
+
+
+def tint(actor,material):
+    family={"Acier":1,"Inox":2,"Aluminium":3}.get(material.partition(" ")[0],0)
+    actor.GetShaderProperty().GetFragmentCustomUniforms().SetUniformi("metalFamily",family)
     actor.GetProperty().SetColor(((.91,.94,1.),(.32,.355,.39),(.65,.69,.73),(.82,.84,.85))[family])

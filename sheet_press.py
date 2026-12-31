@@ -58,6 +58,12 @@ class SheetPress:
         if self.reversed_passes.difference(self.order):
             raise ValueError("Pli inversé inconnu dans cette séquence.")
         self.feeds=set()
+        if self.seq.graph:
+            for side,i in self.order:
+                label,a,b=self.seq.graph.lines[i]
+                self.lines.append((label,np.asarray(a,float),np.asarray(b,float)))
+                self.targets.append(180-abs(d.profiles[side].bends[i].turn))
+            return
         for g in arcs:
             for n,(first,second) in enumerate(zip(self.order,self.order[1:])):
                 if (first[0]==second[0]==g.side and g.start<=first[1]<=g.end
@@ -110,6 +116,8 @@ class SheetPress:
             self.lines.append(("YX"[dim],*line))
 
     def press(self,done,key,angle,opening):
+        if self.seq.graph:
+            return self.seq.graph.press(done,key,angle,opening,key in self.reversed_passes)
         side,i=key
         d=self.design
         dim,end=divmod(side,2)

@@ -1,7 +1,7 @@
 """Simulation d'un STEP plié sans reconstruire ni supprimer ses usinages."""
 from pathlib import Path
 import numpy as np
-from step_import import step_faces, radius_pairs, triangulate
+from step_import import step_faces, radius_pairs, triangulate, has_oblique, bend_cylinder
 from step_profile import profile, single_bend
 from step_tray import tray, GAP
 from formed_profile import BlankDesign
@@ -9,29 +9,46 @@ from formed_profile import BlankDesign
 
 def batch_design(source,*,geometry=None):
     solid, faces = geometry if geometry is not None else step_faces(Path(source))
-    pairs = radius_pairs(faces)
+    pairs = radius_pairs(faces,all_angles=True)
     if not pairs:
         return None
-    if len(pairs) == 1:
+    sides=None
+    if has_oblique(pairs):
+        from step_profile import angled_wings
+        try:
+            data,basis,origin,sides=angled_wings(solid,faces,pairs)
+        except ValueError:
+            from step_graph import extract
+            return extract(source,solid,faces,pairs)
+    elif len(pairs) == 1:
         data, basis, origin = single_bend(solid, pairs[0])
     elif len(pairs) in (3, 4):
-        data, basis, origin = (profile if len(pairs)==3 else tray)(solid, faces)
+        try:
+            data, basis, origin = (profile if len(pairs)==3 else tray)(solid, faces)
+        except ValueError:
+            from step_graph import extract
+            return extract(source,solid,faces,pairs)
     else:
-        raise ValueError("Profil non reconnu pour le pliage en lot.")
+        from step_graph import extract
+        return extract(source,solid,faces,pairs)
     r = pairs[0][1]
     pts, tri = triangulate(solid, faces, basis)
     # Les cylindres du STEP identifient le pli même à la jonction de deux ailes.
-    from step_import import quarter_cylinder,TopLoc_Location,BRep_Tool,xyz
+    from step_import import TopLoc_Location,BRep_Tool,xyz
     owners={}
     for face in faces:
-        cyl=quarter_cylinder(face)
+        cyl=bend_cylinder(face,right_only=sides is None)
         if cyl is None or min(abs(cyl.radius-r),abs(cyl.radius-r-data["t"]))>1e-5:continue
         axis=abs(basis@cyl.axis)
         if axis[:2].max()<.99999:continue
         dim=1-int(np.argmax(axis[:2]))
         center=basis@(cyl.center-origin)
-        if abs(abs(center[dim])-data["base"][dim]/2+r+data["t"])>.0001:continue
-        side=2*dim+int(center[dim]>0)
+        if sides is not None:
+            side=next((k for k,(b,_,_) in zip(sides,pairs) if cyl.coaxial(b)),None)
+            if side is None:continue
+        else:
+            if abs(abs(center[dim])-data["base"][dim]/2+r+data["t"])>.0001:continue
+            side=2*dim+int(center[dim]>0)
         level=int(center[2]>r+data["t"]+.001)
         if level>=len(data["edges"][side]):continue
         loc=TopLoc_Location()
@@ -42,13 +59,14 @@ def batch_design(source,*,geometry=None):
     keys=pts.copy()
     keys[:,0]+=(basis@origin)[0]
     tags=[owners.get(tuple(a),-1) for a in np.round(keys,6)]
+    if sides is not None:pts[:,0]=keys[:,0]-(basis@origin)[0]
     pts[:,1:] -= (basis @ origin)[1:]
     pts[:,2] -= data["t"]/2
     from manifold3d import Manifold, Mesh64, Error
     shape = Manifold(Mesh64(pts,tri))
     if shape.status()!=Error.NoError or shape.volume()<=0:
         raise ValueError("Maillage STEP non fermé.")
-    return dict(**data, material="À renseigner", v=r/.16, cuts=[],
+    return dict(**data, material="À renseigner", v=8*data["t"] if sides else r/.16, cuts=[],
                 step_mesh=dict(tags=tags,points=pts.round(6).tolist(),faces=tri.tolist(),radius=r,
                                base=data["base"],edges=data["edges"],t=data["t"]),
                 corners=dict(gap=GAP, relief="none",size=3.,depth=5.),
@@ -69,7 +87,7 @@ def bind(d, raw):
     if not (np.allclose(d.base,raw["base"]) and d.edges==raw["edges"] and d.t==raw["t"]):
         raise ValueError("STEP lié · géométrie du profil modifiée.")
     ref=BlankDesign(d.base, d.edges, d.t, "À renseigner", raw["radius"]/.16,
-                    trims=d.trims)
+                    nose=raw["radius"],trims=d.trims)
     p=np.asarray(raw["points"],float)
     tri=np.asarray(raw["faces"],int)
     if (p.ndim!=2 or p.shape[1]!=3 or tri.ndim!=2 or tri.shape[1]!=3 or
@@ -85,6 +103,7 @@ def bind(d, raw):
     index=np.zeros(len(p),int)
     fraction=np.zeros(len(p))
     skin=np.zeros(len(p))
+    extension=np.zeros(len(p),bool)
     for side,ids in enumerate(groups):
         if not ids:continue
         dim,end=divmod(side,2)
@@ -92,17 +111,17 @@ def bind(d, raw):
         q=np.column_stack([sign*p[:,dim]-ref.half[dim,end],p[:,2]])
         # Le fond peut dépasser le bout du pli au droit d'une entaille.
         eligible=np.ones(len(p),dtype=bool)
-        if d.n==1:
-            axial=p[tags==2*side,1-dim]
-            if len(axial):
-                eligible=~root|((p[:,1-dim]>=axial.min()-1e-5)&
-                                (p[:,1-dim]<=axial.max()+1e-5))
+        axial=p[tags==2*side,1-dim]
+        if len(axial):
+            eligible=~root|((p[:,1-dim]>axial.min()+1e-5)&
+                            (p[:,1-dim]<axial.max()-1e-5))
         sec=ref.branch(side)
         m=sec.mean(axis=1)
         # Le premier arc occupe 32 intervalles, même pour un pli partiel.
         turn=ref.edges[side][0][1]
-        first_span=np.radians(turn) if 0<turn<90 else np.pi/2
+        first_span=np.radians(turn) if turn>0 else np.pi/2
         for i,(a,b) in enumerate(zip(m,m[1:])):
+            overhang=np.zeros(len(p),bool)
             u=b-a
             f=np.clip(((q-a)@u)/(u@u),0,1)
             rem=q-a-f[:,None]*u
@@ -119,8 +138,25 @@ def bind(d, raw):
             else:
                 along=((q-a)@u)/(u@u)
                 dist[(along<-.00001)|(along>1.00001)]=np.inf
+                # Une languette plane peut dépasser la tangence à l'extrémité
+                # d'un pli partiel. Vérifier la peau plane sur le maillage STEP.
+                axial=p[tags==2*side+i//33,1-dim]
+                if len(axial):
+                    coord=p[:,1-dim]
+                    outside=(coord<=axial.min()+1e-5)|(coord>=axial.max()-1e-5)
+                    candidate=outside&(tags==-1)&(along<0)&(along*np.linalg.norm(u)>=-ref.r-d.t)
+                    if candidate.any():
+                        plane=(q-a)@((sec[i,0]-sec[i,1])/d.t)
+                        for offset in (-d.t/2,d.t/2):
+                            flat=abs(plane-offset)<1e-5
+                            if not (flat&candidate).any():continue
+                            ids_flat=tri[flat[tri].all(axis=1)].ravel()
+                            overhang[ids_flat]=candidate[ids_flat]
+                        f[overhang]=along[overhang]
+                        rem[overhang]=q[overhang]-a-f[overhang,None]*u
+                        dist[overhang]=0
             # Un pan voisin peut partager une arête, mais pas ses points intérieurs.
-            mask=eligible&(dist<cost+1e-12)&((tags==-1)|(tags==2*side+i//33))&((q[:,0]>=-1e-5) | (i>=33))
+            mask=eligible&(dist<cost+1e-12)&((tags==-1)|(tags==2*side+i//33))&((q[:,0]>=-1e-5) | (i>=33) | ((turn>90)&(i==32)))
 
             if any(groups[2*(1-dim):2*(1-dim)+2]):
                 j=(p[:,1-dim]>0).astype(int)
@@ -132,6 +168,7 @@ def bind(d, raw):
                 mask &= (q[:,1]>=ref.edges[side][0][0]-ref.r-d.t*1.5-1e-5)
             if not mask.any():continue
             hit[mask]=side
+            extension[mask]=overhang[mask]
             index[mask]=i
             fraction[mask]=f[mask]
             cost[mask]=dist[mask]
@@ -160,7 +197,15 @@ def bind(d, raw):
         a=sec[i]; u=sec[i+1]-a
         q=np.column_stack([(2*end-1)*p[mask,dim]-d.half[dim,end],p[mask,2]])
         local=np.sum((q-a)*u,axis=1)/np.sum(u*u,axis=1)
+        if len(ids) and len(d.edges[side])==1 and 90<d.edges[side][0][1]<180:
+            # Un retour fermé est coté depuis le sommet de l'arc.
+            # Conserver la distance au bout libre quand le rayon d'outil change.
+            old=ref.profiles[side].straights[-1]
+            new=d.profiles[side].straights[-1]
+            local[straight]=1-(1-f[straight])*old/new
         f[straight]=np.clip(local[straight],0,1)
+        extended=extension[mask]
+        f[extended]=local[extended]
         z=np.clip(skin[mask]+.5,0,1)
         # Ne pas fusionner les micro-faces des découpes avec la peau de la tôle.
         # Les sommets STEP sont arrondis au millionième de millimètre.
