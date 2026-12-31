@@ -8,12 +8,28 @@ from developpe import COLORS
 class BendSlider(QSlider):
     jump = Signal(float)
     contact = Signal(int)
+    tip = Signal(int,int)
 
     def __init__(self, lines):
         super().__init__(Qt.Orientation.Horizontal)
         self.set_lines(lines)
         self.setMinimumHeight(36)
-        self.setToolTip("Bleu · pliage   |   Orange · manipulation   |   Point · angle cible, poinçon au contact | Puce en bas · voir la collision ou le surpliage")
+        self.setToolTip("Point en haut · angle cible au contact | Point orange sous la barre · voir le manque d’appui estimé | Puce en bas · collision ou surpliage")
+
+    def set_tips(self,order,graph):
+        state=(tuple(order),tuple(graph.tapers) if graph else ())
+        if self._tip_state==state:return
+        self._tip_state=state
+        self.tips=[(i,k) for i,key in enumerate(order) for k,t in enumerate(state[1]) if key[1]==t[0]]
+        self.setFixedHeight(60 if self.tips else 36)
+        self.update()
+
+    def tip_centers(self):
+        last=-6
+        for i,k in self.tips:
+            x=max(last+12,self.center_for(i*200+85).x())
+            yield QPointF(x,41),i,k
+            last=x
 
     def align_targets(self,targets,spring):
         state=(tuple(targets),spring)
@@ -28,6 +44,8 @@ class BendSlider(QSlider):
 
     def set_lines(self,lines):
         self.alerts={}
+        self._tip_state=None
+        self.tips=[]
         self._mark_state=None
         self.marks = [(200*i+70, QColor(COLORS.get(line[0],"#ffc46b"))) for i,line in enumerate(lines)]
         self.update()
@@ -62,6 +80,10 @@ class BendSlider(QSlider):
             painter.setBrush(color)
             painter.setPen(QPen(QColor("white" if round(value)==self.value() else "#0a1927"), 1.5))
             painter.drawEllipse(self.center_for(value), 4.5, 4.5)
+        painter.setBrush(QColor("#ff9c26"))
+        painter.setPen(QPen(QColor("white"),1))
+        for center,_,_ in self.tip_centers():
+            painter.drawEllipse(center,5,5)
         for pos,color in self.alerts.values():
             painter.setBrush(QColor(color))
             painter.setPen(QPen(QColor("white"),1))
@@ -70,6 +92,11 @@ class BendSlider(QSlider):
 
     def mousePressEvent(self, event):
         if event.button()==Qt.MouseButton.LeftButton:
+            for center,i,k in self.tip_centers():
+                if (event.position()-center).manhattanLength()<=7:
+                    self.tip.emit(i,k)
+                    event.accept()
+                    return
             if abs(event.position().y()-self.height()+7)<=7 and self.alerts:
                 i=min(self.alerts,key=lambda k:abs(event.position().x()-self.center_for(self.alerts[k][0]).x()))
                 if abs(event.position().x()-self.center_for(self.alerts[i][0]).x())<=8:

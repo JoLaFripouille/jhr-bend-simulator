@@ -449,6 +449,7 @@ class Trial(QWidget):
         self.slider.setFixedHeight(36)
         self.slider.jump.connect(self.jump_to_angle)
         self.slider.contact.connect(self.show_collision)
+        self.slider.tip.connect(self.focus_defect)
         self.slider.setRange(0,len(self.timeline)-1)
         bar.addWidget(self.slider)
         self.status=QLabel()
@@ -1227,13 +1228,17 @@ class Trial(QWidget):
         tips={j:(sign,limit,gap) for j,sign,limit,gap,_ in graph.tapers}
         i=next((k for k in [self.index,*range(len(self.order))] if k>=0 and self.order[k][1] in tips),None)
         if i is None:return
-        j=self.order[i][1]
-        sign,limit,gap=tips[j]
+        self.focus_defect(i,next(k for k,t in enumerate(graph.tapers) if t[0]==self.order[i][1]))
+
+    def focus_defect(self,i,k):
+        graph=self.part.seq.graph
+        j,sign,limit,gap,_=graph.tapers[k]
+        if self.order[i][1]!=j:return
         self.follow.setChecked(False)
         self.parallel.setChecked(True)
         self.jump_to_angle(i*200+85)
         ids,x,*_=graph.arcs[j]
-        points=self.pose(i,180-self.targets[i])[0][ids]
+        points=self.nominal[ids]
         edge=points[sign*x>limit+gap*.99].mean(0)
         side=np.sign(edge[0]-points[:,0].mean())
         target=edge-np.array([side*gap/2,0,0])
@@ -1244,6 +1249,7 @@ class Trial(QWidget):
         cam.SetParallelScale(max(gap*1.6,self.opening))
         self.renderer.ResetCameraClippingRange()
         self.canvas.GetRenderWindow().Render()
+        self.status.setText(f"{self.bend_label(i)} · Appui incomplet estimé · "+f"{gap:.2f} mm".replace(".",","))
 
     def toggle_tip(self,on):
         graph=self.part.seq.graph
@@ -2239,6 +2245,7 @@ class Trial(QWidget):
             self.canvas.GetRenderWindow().Render()
             return
         self.slider.align_targets(self.targets,self.spring.value())
+        self.slider.set_tips(self.order,getattr(getattr(self.part,"seq",None),"graph",None))
         n=int(pos)
         self.playhead=float(self.timeline[n])
         if n<self.slider.maximum():
