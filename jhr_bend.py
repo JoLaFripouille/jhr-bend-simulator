@@ -907,10 +907,11 @@ class Trial(QWidget):
         self.bend_time.SetInput(" Temps estimé du pli · "+duration.replace(".",",")+" ")
 
     def show_radii(self,i=None):
-        from bend_rule import estimated_radius
+        from bend_rule import estimated_radius,sdl316
         t=self.part.thickness
         material=self.quote.material.currentText()
-        estimate=estimated_radius(material,self.opening,self.profile["radius"],t)
+        turn=180-self.targets[max(0,self.index) if i is None else i] if self.targets else 90
+        estimate=estimated_radius(material,self.opening,self.profile["radius"],t,turn)
         applied=self.part.inner_radius
         if hasattr(self.part,"seq"):
             raw=self.part.design.step_mesh or {}
@@ -918,7 +919,7 @@ class Trial(QWidget):
             if raw.get("graph"):
                 key=self.order[max(0,self.index) if i is None else i]
                 source=raw["graph"][key[1]]["r"]
-                applied=self.part.design.profiles[key[0]].bends[key[1]].inner_radius
+                applied=self.part.seq.graph.radii[key[1]]
         else:
             source=self.source_part.inner_radius if self.signature!=b'demo-5' else None
         def pair(r):
@@ -927,7 +928,8 @@ class Trial(QWidget):
         origin="Appliqué"
         label=f"<b style='color:#71e1ed'>{origin} · {pair(applied)}</b>"
         if estimate is None:label+="<br>Hypothèse · rayon non étalonné"
-        elif abs(estimate-applied)>1.e-6:label+=f"<br>Estimation · {pair(estimate)}"
+        elif abs(estimate-applied)>1.e-6:label+=f"<br>Estimation non appliquée · {pair(estimate)}"
+        elif sdl316(material,self.opening,self.profile["radius"],t,turn):label+=" · estimation SDL 304/316"
         else:label+=" · estimation inox AMADA" if material=="Inox 316" else " · estimation outil"
         if source is not None:label+=f"<br>STEP · {pair(source)}"
         if self.profile["radius"]>applied+1.e-6:label+=" · Nez > Ri"

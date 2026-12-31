@@ -180,7 +180,7 @@ class LineBar(QWidget):
         self.apply(self.original,force=True)
 
     def reshape(self,plan):
-        from bend_rule import estimated_radius
+        from bend_rule import development_radius as estimated_radius,simulation_delta
         from sheet_press import SheetPress
         from dataclasses import replace
         import numpy as np
@@ -195,7 +195,9 @@ class LineBar(QWidget):
             nose=w.profiles[ref]["radius"]
             r=estimated_radius(material,v,nose,d.t) or max(nose,d.t)
             b=bends[n]
-            if b.inner_radius==r:continue
+            offset=simulation_delta(material,v,nose,d.t,b.turn)
+            if b.inner_radius==r and d.sim_offsets[n]==offset:continue
+            d.sim_offsets[n]=offset
             k=.44 if d.trial_k is None else d.trial_k
             bends[n]=replace(b,inner_radius=r,allowance=(r+k*d.t)*np.radians(b.turn))
             changed=True

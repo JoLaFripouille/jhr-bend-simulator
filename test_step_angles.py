@@ -16,6 +16,9 @@ class RadiusTests(unittest.TestCase):
         from bend_rule import estimated_radius
         self.assertEqual(estimated_radius("Inox 304",12,1),2.52)
         self.assertEqual(estimated_radius("Acier S235JRG2",12,1),1.92)
+        self.assertEqual(estimated_radius("Inox 316",12,1,1.5),2.3)
+        self.assertEqual(estimated_radius("Inox 316",12,1,1.5,60),2.)
+        self.assertEqual(estimated_radius("Inox 316",12,3,1.5),3.)
         for v in (12,16):
             self.assertIsNone(estimated_radius("Inox 316",v,1))
             d=BlankDesign([100,80],[[[30,90]],[],[],[]],1.5,"Inox 316",v,

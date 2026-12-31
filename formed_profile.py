@@ -187,7 +187,7 @@ class BlankDesign:
         self.preferred_punch=preferred_punch
         self.trims=dict(trims or {})
         if not all(np.isfinite(v) for v in self.trims.values()):raise ValueError('Décalage invalide')
-        from bend_rule import RATIO,estimated_radius,uncalibrated_inox
+        from bend_rule import RATIO,development_radius as estimated_radius,uncalibrated_inox,simulation_delta
         self.base=np.array(base,float)
         self.t,self.v,self.material=t,v,material
         self.edges=edges
@@ -202,7 +202,9 @@ class BlankDesign:
             k=.44 if trial_k is None else trial_k
             bends=[Fold(float(np.degrees(j["theta"])),self.r,t,(self.r+k*t)*j["theta"]) for j in joints]
             self.profiles=[SimpleNamespace(bends=bends),None,None,None]
+            self.sim_offsets=[simulation_delta(material,v,nose,t,b.turn) for b in bends]
             self.note=f"Rayons estimés · développé estimé K {k:g} · hors étalonnage outil"
+            if any(self.sim_offsets):self.note+=" · forme SDL 304/316 à 90° · développé conservé"
             if estimated_radius(material,v,nose,t) is None:self.note="Aperçu seul · hypothèse Ri = max(épaisseur, nez) · "+self.note
             return
         unknown=uncalibrated_inox(material)

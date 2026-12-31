@@ -10,7 +10,24 @@ TABLE=Path(os.environ.get("LOCALAPPDATA",Path.home()))/"JHR"/"BendSimulator"/"Fl
 RATIO={"Acier S235JRG2":.16,"Acier S355J2G3":.19,"Inox 304":.21,
        "Aluminium":.14,"Aluminium 5083 H111":.14,"Aluminium 5754 H111":.13}
 
-def estimated_radius(material,opening,nose,t=None):
+# Stainless Design, SDL Folding Data v8 p.1, ligne 1,5 / V12, inox 304 & 316.
+# https://www.stainlessdesign.co.nz/assets/Uploads/SDL-Customer-folding-Info-v8.0a.pdf
+def sdl316(material,opening,nose,t,turn=90):
+    return (material.strip().casefold() in ("inox 316","inox 316l") and t is not None
+            and abs(t-1.5)<1e-5 and opening==12 and nose<=2.3 and abs(abs(turn)-90)<1e-5)
+
+
+def simulation_delta(material,opening,nose,t,turn):
+    if not sdl316(material,opening,nose,t,turn):return 0.
+    return 2.3-development_radius(material,opening,nose,t)
+
+
+def estimated_radius(material,opening,nose,t=None,turn=90):
+    if sdl316(material,opening,nose,t,turn):return 2.3
+    return development_radius(material,opening,nose,t)
+
+
+def development_radius(material,opening,nose,t=None):
     """Estimation en l'air uniquement pour les nuances documentées."""
     ratio=RATIO.get(material)
     # AMADA New AFH Standard 2021 p.72 : inox générique, pas de mesure 316.
@@ -55,7 +72,7 @@ def calibrated(source,material,opening,nose=1):
     from developpe import table90
     tray=hasattr(source,"frames")
     t=source.thickness if tray else source.bends[0].thickness
-    predicted=estimated_radius(material,opening,nose,t)
+    predicted=development_radius(material,opening,nose,t)
     estimated=predicted is not None
     nominal=source.inner_radius if tray else source.bends[0].inner_radius
     if not estimated and (material.split()[0].lower() not in ("aluminium","acier","inox") or

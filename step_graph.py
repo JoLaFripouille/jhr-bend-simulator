@@ -214,14 +214,16 @@ class Graph:
         self.t=d.t
         self.k=.44 if d.trial_k is None else d.trial_k
         self.joints=raw["graph"]
-        self.radii=([b.inner_radius for b in d.profiles[0].bends] if hasattr(d,"profiles")
+        self.flat_radii=([b.inner_radius for b in d.profiles[0].bends] if hasattr(d,"profiles")
                     else [j["r"] for j in self.joints])
+        offsets=getattr(d,"sim_offsets",[0.]*len(self.joints))
+        self.radii=[r+delta for r,delta in zip(self.flat_radii,offsets,strict=True)]
         self.faces=np.asarray(raw["faces"],int)
         self.p=np.asarray(raw["points"],float)
         panels=np.asarray(raw["panels"])
         tags=np.asarray(raw["tags"])
         self.taper_enabled=True
-        self.tapers=list(free_tips(self.p,panels,tags,self.joints,self.t,self.radii,self.k,getattr(d,"v",0)))
+        self.tapers=list(free_tips(self.p,panels,tags,self.joints,self.t,self.flat_radii,self.k,getattr(d,"v",0)))
         for i,sign,limit,gap,_ in self.tapers:
             self.p,self.faces,panels,tags=refine_tip(self.p,self.faces,panels,tags,
                 dict(self.joints[i],_t=self.t),sign,limit,gap)
@@ -268,7 +270,9 @@ class Graph:
         out=np.empty_like(self.p)
         transforms=[(np.eye(3),self.shift)]
         poses=[]
-        for j,arc,progress,r in zip(self.joints,self.arcs,amounts,self.radii,strict=True):
+        for j,arc,progress,flat_r,formed_r in zip(self.joints,self.arcs,amounts,self.flat_radii,self.radii,strict=True):
+            # Keep the original blank and bend axes exactly at zero stroke.
+            r=flat_r+(formed_r-flat_r)*np.clip(progress,0.,1.)
             ids,x,f,h,basis,start=arc
             mat,delta=transforms[j["parent"]]
             origin=start@mat+delta
