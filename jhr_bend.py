@@ -66,6 +66,49 @@ class BendButton(QPushButton):
         super().__init__()
         self.badge=QPushButton(self)
         self.badge.setFixedHeight(24)
+        self.drag_start=None
+
+    def mousePressEvent(self,event):
+        if event.button()==Qt.LeftButton and hasattr(self.window().part,"seq"):
+            self.drag_start=event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self,event):
+        if self.drag_start is not None and event.buttons() & Qt.LeftButton:
+            if (event.position().toPoint()-self.drag_start).manhattanLength()>=QApplication.startDragDistance():
+                from PySide6.QtGui import QDrag
+                from PySide6.QtCore import QMimeData
+                drag=QDrag(self)
+                drag.setMimeData(QMimeData())
+                drag.mimeData().setData("application/x-jhr-bend",b"move")
+                drag.setPixmap(self.grab())
+                drag.setHotSpot(self.drag_start)
+                self.drag_start=None
+                self.setDown(False)
+                self.window().stop()
+                drag.exec(Qt.MoveAction)
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self,event):
+        self.drag_start=None
+        super().mouseReleaseEvent(event)
+
+    def dragEnterEvent(self,event):
+        if event.source() in self.window().bends and event.source() is not self:
+            event.acceptProposedAction()
+            self.previous_style=self.styleSheet()
+            self.setStyleSheet("padding:4px; border:2px solid #71e1ed")
+
+    def dragLeaveEvent(self,event):
+        self.setStyleSheet(self.previous_style)
+
+    def dropEvent(self,event):
+        w=self.window()
+        self.setStyleSheet(self.previous_style)
+        if event.source() in w.bends:
+            event.acceptProposedAction()
+            w.move_bend(w.bends.index(event.source()),w.bends.index(self))
 
     def align_badge(self):
         self.badge.move(self.width()-self.badge.width()-3,3)
@@ -512,6 +555,42 @@ class Trial(QWidget):
                 self.lower.append(stamp)
                 start+=size
 
+    def move_bend(self,source,target):
+        if source==target or not hasattr(self.part,"seq"):return
+        from copy import deepcopy
+        from croquage_review import Candidate,adopt
+        from sheet_collision import ToolCheck
+        from PySide6.QtWidgets import QMessageBox
+        self.stop()
+        indices=list(range(len(self.order)))
+        indices.insert(target,indices.pop(source))
+        def moved(values):return [values[i] for i in indices]
+        try:
+            candidate=Candidate(self,moved(self.order),self.part.reversed_passes)
+            plan=deepcopy(getattr(self.part,"layout",None))
+            if plan is not None:
+                plan.indices=moved(plan.indices)
+                plan.centers=moved(plan.centers)
+                candidate.part.layout=plan
+            with self.simulation_progress(self,"Contrôle du nouvel ordre"):
+                check=ToolCheck(candidate)
+                check.scan(candidate,progress=getattr(self,"load_progress",None))
+        except (ValueError,RuntimeError) as error:
+            QMessageBox.warning(self,"Ordre des plis",str(error))
+            return
+        if self.line_bar.original is not None:
+            initial=self.line_bar.original
+            initial.indices=moved(initial.indices)
+            initial.centers=moved(initial.centers)
+        adopt(self,candidate,check)
+        self.line_bar.part=self.part
+        if plan is not None:self.show_layout(plan)
+        for button,line in zip(self.bends,self.part.lines):button.setIcon(dot(line[0]))
+        self.render_position=target*200
+        with QSignalBlocker(self.slider):self.slider.setValue(self.render_position)
+        self.spring_changed(precomputed=check,manual=True)
+        self.seek(target)
+
     def set_bend_count(self):
         for button in self.bends:
             self.bend_panel.removeWidget(button)
@@ -520,8 +599,23 @@ class Trial(QWidget):
         self.bends=[]
         self.contact_buttons=[]
 
+        self.bend_names={}
+        self.bend_ids={}
+        if hasattr(self.part,"seq"):
+            for number,key in enumerate(sorted(self.order),1):
+                label=""
+                while number:
+                    number,digit=divmod(number-1,26)
+                    label=chr(65+digit)+label
+                self.bend_ids[key]=label
         for i in range(len(self.order)):
             button=BendButton()
+            button.setAcceptDrops(hasattr(self.part,"seq"))
+            if self.bend_ids:
+                button.setContextMenuPolicy(Qt.CustomContextMenu)
+                button.customContextMenuRequested.connect(lambda _,i=i:self.rename_bend(i))
+                button.setStatusTip("Glisser pour déplacer · Clic droit pour renommer")
+            button.previous_style=""
             button.setFixedHeight(30)
             button.setStyleSheet("padding:4px")
             button.setCheckable(True)
@@ -627,13 +721,41 @@ class Trial(QWidget):
         self.plan_note.setText(f"A {a} mm · B {b} mm · {sum(bool(t) for t in self.turns)} rotations · 1 transfert · 0 changement d’outil · {plan.note} · À vérifier")
         self.plan_note.setToolTip("\n".join(f"{letter} · {start:g} mm · "+" + ".join(map(str,sizes)) for letter,(start,sizes) in zip("AB",reversed(self.stations)))+"\nContrôle partiel des arêtes à 0°, 30°, 60°, 90° et au surpliage. Manutention non contrôlée.")
 
+    def bend_label(self,i):
+        key=self.order[i]
+        if not hasattr(self.part,"seq") or key not in self.bend_ids:return f"Pli {i+1}"
+        name=self.bend_names.get(key,self.bend_ids[key])
+        return f"{i+1} · Pli {name}"
+
+    def rename_bend(self,i):
+        from PySide6.QtWidgets import QInputDialog,QLineEdit
+        self.stop()
+        key=self.order[i]
+        dialog=QInputDialog(self)
+        dialog.setWindowTitle("Renommer le pli")
+        dialog.setLabelText("Nom pour cette simulation · vide pour rétablir le repère")
+        dialog.setTextValue(self.bend_names.get(key,self.bend_ids[key]))
+        dialog.findChild(QLineEdit).setMaxLength(22)
+        if not dialog.exec():return
+        name=dialog.textValue().strip().replace("&","")
+        old=self.bend_label(i)
+        if name:self.bend_names[key]=name
+        else:self.bend_names.pop(key,None)
+        new=self.bend_label(i)
+        self.bends[i].setText(self.bends[i].text().replace(old,new,1))
+        if i==self.index:
+            self.active_title.setText("Pli actif · "+new)
+            self.line_bar.sync(i)
+
     def bend_caption(self,i,axis,compact=False):
+        label=self.bend_label(i)
         if getattr(getattr(self.part,"seq",None),"graph",None):
-            line=f" · Ligne {self.station_index(i)+1}" if getattr(self.part,"layout",None) else ""
-            return f"Pli {i+1}{line} · {axis} · L {self.bend_lengths[i]:.2f} mm".replace(".",",")
+            line=f" · Ligne {self.station_index(i)+1}" if getattr(self.part,"layout",None) and len(self.part.layout.stations)>1 else ""
+            length=f"{self.bend_lengths[i]:.2f}".replace(".",",")
+            return f"{label}{line} · {axis} · L {length} mm"
         height=f"{outside_height(self.part,self.order[i]):g}".replace(".",",")
-        if compact:return f"Pli {i+1} · {axis} · {height} mm"
-        return f"Pli {i+1}   ·   {axis}   ·   Cote ext. {height} mm"
+        if compact:return f"{label} · {axis} · {height} mm"
+        return f"{label}   ·   {axis}   ·   Cote ext. {height} mm"
 
     def display_piece(self,lines):
         points=getattr(self.part,"points",None)
@@ -1716,7 +1838,7 @@ class Trial(QWidget):
             left=start[dim]-points[:,dim].min()
             right=points[:,dim].max()-start[dim]
             distances=f"Axe → {low} {left:.2f} mm / {high} {right:.2f} mm"
-        self.active_title.setText(f"Pli actif · {i+1}")
+        self.active_title.setText("Pli actif · "+self.bend_label(i) if hasattr(self.part,"seq") else f"Pli actif · {i+1}")
         self.flat_readout.setText((
             f"{self.targets[i]:g}°   ·   {distances}"
             f"   ·   Développé du pli {arc:.3f} mm").replace(".",","))
@@ -1862,10 +1984,10 @@ class Trial(QWidget):
                 button.setText(self.bend_caption(i,self.part.lines[i][0]))
                 if self.part.seq.paired:
                     height=f"{outside_height(self.part,self.order[i]):g}".replace(".",",")
-                    button.setText("Passe 1 · Deux pattes ensemble" if i==0 else f"Passe {i+1} · Aile {height} mm")
+                    button.setText(self.bend_label(i)+(" · Deux pattes ensemble" if i==0 else f" · Aile {height} mm"))
                 button.setToolTip("")
                 if i in changes:
-                    button.setText(f"Pli {i+1} · Retourner ensuite ↻")
+                    button.setText(self.bend_label(i)+" · Retourner ensuite ↻")
                     button.setToolTip("Retourner la pièce après cette passe")
                 if self.tool_check and i in self.tool_check.pivots:
                     shift=self.tool_check.paths[i,True][1]
@@ -2116,6 +2238,7 @@ class Trial(QWidget):
             self.renderer.ResetCameraClippingRange()
             self.canvas.GetRenderWindow().Render()
             return
+        self.slider.align_targets(self.targets,self.spring.value())
         n=int(pos)
         self.playhead=float(self.timeline[n])
         if n<self.slider.maximum():
@@ -2178,7 +2301,7 @@ class Trial(QWidget):
     def jump_to_angle(self,pos):
         self.stop()
         with QSignalBlocker(self.slider):
-            self.slider.setValue(pos)
+            self.slider.setValue(round(pos))
         self.render(pos)
 
     def show_collision(self,i):

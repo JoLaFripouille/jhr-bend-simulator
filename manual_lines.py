@@ -79,7 +79,7 @@ class LineBar(QWidget):
         plan=getattr(w.part,"layout",None)
         self.setVisible(plan is not None)
         if plan is None:return
-        self.title.setText(f"Pli {i+1}")
+        self.title.setText(w.bend_label(i))
         with QSignalBlocker(self.lines):
             self.lines.clear()
             for k,(x,sizes) in enumerate(plan.stations):

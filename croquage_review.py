@@ -183,9 +183,16 @@ def automatic(trial,progress,stock=None):
     seen=set()
     failed=0
     fixed_contacts=set()
+    poses={}
     budget=96 if len(trial.order)<=6 else 24
     graph=getattr(trial.part.seq,"graph",None)
     if graph:budget=12 if len(trial.order)<=4 else 6
+    if graph and len(trial.order)==2:
+        # Deux ordres et quatre orientations par couple. Alterner les matrices
+        # pour atteindre aussi les V aigus sans épuiser d'abord les poinçons.
+        budget=max(budget,8*len(tools))
+        refs=list(dict.fromkeys(t[0] for t in tools))
+        tools.sort(key=lambda t:refs.index(t[0]))
     orders=islice(useful_orders(trial.part),budget)
     if graph:orders=list(orders)
     # On a STEP, try alternative closing orders before consuming the budget on punches.
@@ -234,6 +241,24 @@ def automatic(trial,progress,stock=None):
                     if fold_cache is not None:c.fixed_folds=fold_cache
                     def report(message,value):
                         if progress:progress(f"Essai {len(seen)} · {message}",value)
+                    if graph and len(order)==2 and best and best[0]==(1,0):
+                        # Un seul contact en descente interdit de battre le meilleur
+                        # cycle. Les poses sont communes aux poinçons à V constant.
+                        blocked=None
+                        for i in (1,0):
+                            for phase in (20,70,45):
+                                pose_key=(tuple(order),frozenset(presentation),geometry,angle,i,phase)
+                                if pose_key not in poses:
+                                    poses[pose_key]=opt.pose(i,opt.bend_phase(i,phase)[0])
+                                hit=c.check(*poses[pose_key],i)
+                                if hit:
+                                    blocked=i
+                                    break
+                            if blocked is not None:break
+                        if blocked is not None:
+                            if "poinçon" in hit:
+                                pending.append(flips^{order[blocked]})
+                            continue
                     limit=max(1,best[0][0]+int(best[0][1]>0)) if best and flips else None
                     complete=c.scan(opt,progress=report,limit=limit)
                     if not graph and complete and c.hits:
